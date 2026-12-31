@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#12161b" id="metaThemeColor">
+  <meta name="description" content="Bảng giám sát và điều khiển từ xa hệ thống nhà kính ESP32 qua Render.com — cảm biến DHT22, độ ẩm đất, mưa, ánh sáng, máy bơm, đèn chiếu cây và màn chắn trượt.">
+  <title>Smart Greenhouse IoT — Giám sát &amp; Điều khiển từ xa</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Chuyển tới nội dung chính</a>
+
+  <header class="topbar">
+    <div class="wrap topbar-in">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 11.5L12 5l8 6.5V19H4v-7.5z"/>
+            <path d="M12 19v-7.5M12 14.5c0-1.6 1.5-2.8 3.3-2.8 0 1.9-1.2 3-3.3 3M12 16c0-1.3-1.4-2.4-3.1-2.4 0 1.7 1.1 2.7 3.1 2.7"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>Smart Greenhouse IoT</h1>
+          <p class="brand-sub">Điều khiển từ xa qua Render · Dự phòng LAN <span class="mono">smartiot.local</span></p>
+        </div>
+      </div>
+
+      <div class="topbar-status" aria-label="Trạng thái kết nối">
+        <span class="status-pill" id="pillServer" data-tone="muted">
+          <i class="dot" aria-hidden="true"></i>
+          <span>Máy chủ: đang nối</span>
+        </span>
+        <span class="status-pill" id="pillEsp" data-tone="muted">
+          <i class="dot" aria-hidden="true"></i>
+          <span>ESP32: chờ tín hiệu</span>
+        </span>
+        <span class="status-pill hide-xs" id="pillWifi" data-tone="muted">
+          <i class="dot" aria-hidden="true"></i>
+          <span>WiFi: --</span>
+        </span>
+        <span class="status-pill hide-sm" id="pillBlynk" data-tone="muted">
+          <i class="dot" aria-hidden="true"></i>
+          <span>Blynk: --</span>
+        </span>
+
+        <div class="topbar-actions">
+          <button type="button" class="icon-btn" id="btnRefresh" aria-label="Làm mới dữ liệu ngay" title="Làm mới dữ liệu">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+              <path d="M21 3v6h-6"/>
+            </svg>
+          </button>
+          <button type="button" class="icon-btn" id="btnTheme" aria-label="Chuyển giao diện sáng hoặc tối" title="Chuyển sáng / tối">
+            <svg id="icoSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"/>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+            </svg>
+            <svg id="icoMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+              <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="wrap main-grid">
+    <!-- Dải thông báo trạng thái vận hành & kết nối -->
+    <section class="status-banner" id="autoBanner" data-level="info" aria-live="polite">
+      <div class="banner-body">
+        <div class="banner-head">
+          <strong id="autoTitle">Đang kết nối máy chủ Render...</strong>
+          <span class="banner-chip" id="autoTag">CHỜ DỮ LIỆU</span>
+        </div>
+        <p id="autoDetail">Nếu máy chủ vừa khởi động lại từ trạng thái ngủ đông (Free Tier), quá trình đánh thức có thể mất 20–50 giây.</p>
+      </div>
+      <div class="banner-meta">
+        <span class="meta-line" id="lastSyncText">Chưa có nhịp đồng bộ</span>
+        <a class="lan-link" id="lanFallbackLink" href="http://smartiot.local" target="_blank" rel="noopener noreferrer">Mở Web LAN dự phòng</a>
+      </div>
+    </section>
+
+    <!-- Nhóm 1: Cảm biến môi trường -->
+    <section aria-labelledby="secSensors">
+      <div class="sec-head">
+        <h2 id="secSensors">Cảm biến môi trường</h2>
+        <span class="sec-meta tabular" id="sensorStamp">Đợi dữ liệu từ ESP32</span>
+      </div>
+
+      <div class="sensor-grid">
+        <article class="panel metric-card" id="cardTemp">
+          <div class="card-top">
+            <h3>Nhiệt độ không khí</h3>
+            <span class="hw-tag">DHT22 · GPIO 32</span>
+          </div>
+          <div class="metric-figure">
+            <span class="num tabular" id="vTemp">--.-</span>
+            <span class="unit">°C</span>
+          </div>
+          <div class="meter-track" aria-hidden="true">
+            <div class="meter-fill" id="barTemp"></div>
+          </div>
+          <div class="card-foot">
+            <span class="state-chip" id="tempTag" data-tone="muted">Chờ đo</span>
+            <span class="foot-note tabular" id="tempLim">Ngưỡng nóng &gt;36&nbsp;°C</span>
+          </div>
+        </article>
+
+        <article class="panel metric-card" id="cardHumi">
+          <div class="card-top">
+            <h3>Độ ẩm không khí</h3>
+            <span class="hw-tag">DHT22 · V2</span>
+          </div>
+          <div class="metric-figure">
+            <span class="num tabular" id="vHumi">--.-</span>
+            <span class="unit">%</span>
+          </div>
+          <div class="meter-track" aria-hidden="true">
+            <div class="meter-fill" id="barHumi"></div>
+          </div>
+          <div class="card-foot">
+            <span class="state-chip" id="vpdVal" data-tone="muted">VPD: --</span>
+            <span class="foot-note">Chuẩn 0,4–1,6&nbsp;kPa</span>
+          </div>
+        </article>
+
+        <article class="panel metric-card" id="cardSoil">
+          <div class="card-top">
+            <h3>Độ ẩm đất</h3>
+            <span class="hw-tag">ADC · GPIO 35</span>
+          </div>
+          <div class="metric-figure">
+            <span class="num tabular" id="vSoil">--.-</span>
+            <span class="unit">%</span>
+          </div>
+          <div class="meter-track" aria-hidden="true">
+            <div class="meter-fill" id="barSoil"></div>
+          </div>
+          <div class="card-foot">
+            <span class="foot-note mono tabular" id="soilRaw">ADC: --</span>
+            <span class="foot-note tabular" id="soilLim">Tưới 35–68&nbsp;%</span>
+          </div>
+        </article>
+
+        <article class="panel metric-card" id="cardLight">
+          <div class="card-top">
+            <h3>Cường độ ánh sáng</h3>
+            <span class="hw-tag">LDR · GPIO 36</span>
+          </div>
+          <div class="metric-figure">
+            <span class="num tabular" id="vLight">--</span>
+            <span class="unit">%</span>
+          </div>
+          <div class="meter-track" aria-hidden="true">
+            <div class="meter-fill" id="barLight"></div>
+          </div>
+          <div class="card-foot">
+            <span class="state-chip" id="lightTag" data-tone="muted">Chờ đo</span>
+            <span class="foot-note mono tabular" id="lightRaw">ADC: --</span>
+          </div>
+        </article>
+
+        <article class="panel metric-card" id="cardRain">
+          <div class="card-top">
+            <h3>Cảm biến mưa</h3>
+            <span class="hw-tag">ADC · GPIO 34</span>
+          </div>
+          <div class="rain-readout">
+            <div class="rain-icon" id="rainIcon" aria-hidden="true">
+              <svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="14" cy="14" r="5"/>
+                <path d="M14 3v2.5M14 22.5V25M3 14h2.5M22.5 14H25M6.2 6.2l1.8 1.8M20 20l1.8 1.8M21.8 6.2L20 8M8 20l-1.8 1.8"/>
+              </svg>
+            </div>
+            <div>
+              <div class="rain-label" id="vRain">--</div>
+              <div class="foot-note" id="rainSub">So sánh ngưỡng ADC</div>
+            </div>
+          </div>
+          <div class="card-foot">
+            <span class="foot-note mono tabular" id="rainRaw">ADC: --</span>
+            <span class="foot-note tabular" id="rainLim">Mưa &lt;2500</span>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Nhóm 2: Chế độ vận hành & Điều khiển cơ cấu chấp hành -->
+    <section aria-labelledby="secControl">
+      <div class="sec-head">
+        <h2 id="secControl">Chế độ &amp; Điều khiển thiết bị</h2>
+        <span class="sec-meta tabular" id="queueIndicator">Hàng đợi lệnh: 0</span>
+      </div>
+
+      <div class="panel mode-bar">
+        <div class="mode-copy">
+          <h3>Chế độ vận hành <span class="hw-tag">V10</span></h3>
+          <p id="modeHint">Ở chế độ Tự động, các nút điều khiển tay được khóa để bảo vệ thuật toán chống nắng, chống úng và tưới theo ngưỡng.</p>
+        </div>
+        <div class="segmented" role="group" aria-label="Chọn chế độ vận hành" id="modeSegment" data-mode="auto">
+          <div class="seg-thumb" aria-hidden="true"></div>
+          <button type="button" class="seg-btn" id="btnAuto" aria-pressed="true">Tự động</button>
+          <button type="button" class="seg-btn" id="btnManual" aria-pressed="false">Thủ công</button>
+        </div>
+      </div>
+
+      <div class="device-grid">
+        <!-- Máy bơm -->
+        <article class="panel device-card">
+          <div class="card-top">
+            <div>
+              <h3>Máy bơm nước</h3>
+              <p class="card-sub">Relay · GPIO 33 · V3 / V22</p>
+            </div>
+            <span class="state-chip" id="chipPump" data-tone="muted">ĐANG TẮT</span>
+          </div>
+          <div class="device-status-row">
+            <span class="device-val" id="stPump">Đang tắt</span>
+            <span class="signal-dot" id="dotPump" data-tone="muted" aria-hidden="true"></span>
+          </div>
+          <div class="btn-pair">
+            <button type="button" class="btn btn-accent" id="bPumpOn" data-cmd="pump:on" disabled>Bật bơm</button>
+            <button type="button" class="btn btn-danger" id="bPumpOff" data-cmd="pump:off" disabled>Tắt bơm</button>
+          </div>
+        </article>
+
+        <!-- Màn chắn trượt -->
+        <article class="panel device-card">
+          <div class="card-top">
+            <div>
+              <h3>Màn chắn trượt 270&nbsp;mm</h3>
+              <p class="card-sub">SG90 360° · GPIO 14 · V8 / V9</p>
+            </div>
+            <span class="state-chip" id="chipRoof" data-tone="muted">ĐÃ MỞ</span>
+          </div>
+          <div class="device-status-row">
+            <div>
+              <span class="device-val" id="stRoof">Đã mở</span>
+              <span class="device-sub tabular" id="roofSpd">Tốc độ: 45%</span>
+            </div>
+            <span class="signal-dot" id="dotRoof" data-tone="muted" aria-hidden="true"></span>
+          </div>
+          <div class="meter-track roof-track" aria-hidden="true">
+            <div class="meter-fill" id="roofBar"></div>
+          </div>
+          <div class="btn-tri">
+            <button type="button" class="btn btn-warn" id="bRoofClose" data-cmd="roof:close" disabled>Đóng mái</button>
+            <button type="button" class="btn btn-neutral" id="bRoofStop" data-cmd="roof:stop" disabled>Dừng</button>
+            <button type="button" class="btn btn-info" id="bRoofOpen" data-cmd="roof:open" disabled>Mở mái</button>
+          </div>
+          <div class="limit-row">
+            <span class="limit-chip" id="limClose">CT Đóng (25): Hở</span>
+            <span class="limit-chip" id="limOpen">CT Mở (18): Hở</span>
+          </div>
+        </article>
+
+        <!-- Đèn chiếu cây -->
+        <article class="panel device-card">
+          <div class="card-top">
+            <div>
+              <h3>Đèn chiếu cây</h3>
+              <p class="card-sub">Relay · GPIO 27 · V19 / V20</p>
+            </div>
+            <span class="state-chip" id="chipLight" data-tone="muted">ĐANG TẮT</span>
+          </div>
+          <div class="device-status-row">
+            <div>
+              <span class="device-val" id="stLight">Đang tắt</span>
+              <span class="device-sub tabular" id="lightThrHint">Tự bật khi ≤ 30%</span>
+            </div>
+            <span class="signal-dot" id="dotLight" data-tone="muted" aria-hidden="true"></span>
+          </div>
+          <div class="btn-pair">
+            <button type="button" class="btn btn-warn" id="bLightOn" data-cmd="light:on" disabled>Bật đèn</button>
+            <button type="button" class="btn btn-neutral" id="bLightOff" data-cmd="light:off" disabled>Tắt đèn</button>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Nhóm 3: Biểu đồ lịch sử & Cài đặt ngưỡng tự động -->
+    <section class="split-grid" aria-labelledby="secAnalytics">
+      <div class="panel chart-panel">
+        <div class="chart-header">
+          <div>
+            <h2 id="secAnalytics" class="panel-h2">Biểu đồ lịch sử môi trường</h2>
+            <p class="card-sub" id="chartSub">Lưu tối đa 6 giờ trên RAM máy chủ Render</p>
+          </div>
+          <div class="chart-controls">
+            <div class="tab-group" role="tablist" aria-label="Chọn cặp thông số">
+              <button type="button" class="tab-btn is-active" id="tAir" role="tab" aria-selected="true">Nhiệt &amp; Ẩm KK</button>
+              <button type="button" class="tab-btn" id="tEnv" role="tab" aria-selected="false">Đất &amp; Ánh sáng</button>
+            </div>
+            <div class="tab-group" role="group" aria-label="Chọn khung thời gian">
+              <button type="button" class="tab-btn" data-win="15m">15p</button>
+              <button type="button" class="tab-btn is-active" data-win="1h">1h</button>
+              <button type="button" class="tab-btn" data-win="6h">6h</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="chart-stage" id="chartStage">
+          <canvas id="chartCanvas" aria-label="Biểu đồ cảm biến theo thời gian"></canvas>
+          <div class="chart-tooltip" id="chartTooltip" hidden></div>
+        </div>
+
+        <div class="chart-footer">
+          <div class="legend" id="chartLegend"></div>
+          <span class="foot-note tabular" id="chartCount">0 mẫu</span>
+        </div>
+      </div>
+
+      <!-- Cài đặt 5 ngưỡng NVS -->
+      <form class="panel settings-panel" id="settingsForm" novalidate>
+        <div class="card-top">
+          <div>
+            <h2 class="panel-h2">Cài đặt ngưỡng tự động</h2>
+            <p class="card-sub">Đồng bộ xuống bộ nhớ NVS ESP32 &amp; Blynk</p>
+          </div>
+          <span class="hw-tag">V4–V7 · V21</span>
+        </div>
+
+        <div class="field-row">
+          <div class="field-head">
+            <label for="nSoilOn">Đất khô bật bơm (V4)</label>
+            <div class="num-unit">
+              <input type="number" id="nSoilOn" min="0" max="100" step="1" inputmode="numeric" value="35">
+              <span>%</span>
+            </div>
+          </div>
+          <input type="range" id="rSoilOn" min="0" max="100" step="1" value="35" aria-label="Thanh trượt ngưỡng đất khô bật bơm">
+        </div>
+
+        <div class="field-row">
+          <div class="field-head">
+            <label for="nSoilOff">Đất ẩm tắt bơm (V5)</label>
+            <div class="num-unit">
+              <input type="number" id="nSoilOff" min="0" max="100" step="1" inputmode="numeric" value="68">
+              <span>%</span>
+            </div>
+          </div>
+          <input type="range" id="rSoilOff" min="0" max="100" step="1" value="68" aria-label="Thanh trượt ngưỡng đất ẩm tắt bơm">
+          <p class="field-warn" id="soilRangeWarn" hidden>Ngưỡng bật bơm đang lớn hơn hoặc bằng ngưỡng tắt bơm.</p>
+        </div>
+
+        <div class="field-row">
+          <div class="field-head">
+            <label for="nRain">Ngưỡng cảm biến mưa ADC (V6)</label>
+            <div class="num-unit">
+              <input type="number" id="nRain" min="0" max="4095" step="10" inputmode="numeric" value="2500">
+              <span>ADC</span>
+            </div>
+          </div>
+          <input type="range" id="rRain" min="0" max="4095" step="10" value="2500" aria-label="Thanh trượt ngưỡng cảm biến mưa ADC">
+          <p class="field-hint">Giá trị ADC nhỏ hơn ngưỡng này được tính là đang mưa.</p>
+        </div>
+
+        <div class="field-row">
+          <div class="field-head">
+            <label for="nSpeed">Tốc độ màn chắn servo (V7)</label>
+            <div class="num-unit">
+              <input type="number" id="nSpeed" min="10" max="100" step="1" inputmode="numeric" value="45">
+              <span>%</span>
+            </div>
+          </div>
+          <input type="range" id="rSpeed" min="10" max="100" step="1" value="45" aria-label="Thanh trượt tốc độ màn chắn">
+        </div>
+
+        <div class="field-row">
+          <div class="field-head">
+            <label for="nLightOn">Ngưỡng ánh sáng bật đèn (V21)</label>
+            <div class="num-unit">
+              <input type="number" id="nLightOn" min="0" max="100" step="1" inputmode="numeric" value="30">
+              <span>%</span>
+            </div>
+          </div>
+          <input type="range" id="rLightOn" min="0" max="100" step="1" value="30" aria-label="Thanh trượt ngưỡng ánh sáng bật đèn">
+          <p class="field-hint">0% = tắt tự động bật đèn · 100% = luôn bật đèn.</p>
+        </div>
+
+        <div class="settings-actions">
+          <span class="sync-note" id="dirtyLbl">Đã đồng bộ với ESP32</span>
+          <button type="submit" class="btn btn-accent" id="btnSaveSettings">Lưu xuống ESP32</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Nhóm 4: Nhật ký lệnh từ xa & Thông số hệ thống ESP32 -->
+    <section class="split-grid split-bottom" aria-labelledby="secSystem">
+      <div class="panel">
+        <div class="card-top">
+          <div>
+            <h2 id="secSystem" class="panel-h2">Chẩn đoán ESP32 &amp; Mạng</h2>
+            <p class="card-sub">Thông số phần cứng và đường dẫn dự phòng LAN</p>
+          </div>
+          <button type="button" class="btn btn-danger btn-sm" id="btnOpenWifiModal">Reset WiFi (AP)</button>
+        </div>
+
+        <dl class="kv-grid">
+          <div class="kv-item">
+            <dt>IP nội bộ ESP32 (V13)</dt>
+            <dd class="mono tabular" id="sysIp">--</dd>
+          </div>
+          <div class="kv-item">
+            <dt>Web nội bộ dự phòng</dt>
+            <dd class="mono" id="sysLan">http://smartiot.local</dd>
+          </div>
+          <div class="kv-item">
+            <dt>Mạng WiFi (V16)</dt>
+            <dd id="sysSsid">--</dd>
+          </div>
+          <div class="kv-item">
+            <dt>Tín hiệu WiFi</dt>
+            <dd class="mono tabular" id="sysRssi">--</dd>
+          </div>
+          <div class="kv-item">
+            <dt>Blynk Cloud</dt>
+            <dd id="sysBlynk">--</dd>
+          </div>
+          <div class="kv-item">
+            <dt>Thời gian chạy ESP32</dt>
+            <dd class="mono tabular" id="sysUp">--</dd>
+          </div>
+          <div class="kv-item">
+            <dt>RAM Heap trống</dt>
+            <dd class="mono tabular" id="sysHeap">--</dd>
+          </div>
+          <div class="kv-item">
+            <dt>Nhịp đồng bộ gần nhất</dt>
+            <dd class="mono tabular" id="sysLastSeen">--</dd>
+          </div>
+        </dl>
+      </div>
+
+      <div class="panel">
+        <div class="card-top">
+          <div>
+            <h2 class="panel-h2">Nhật ký lệnh từ xa</h2>
+            <p class="card-sub">Trạng thái hàng đợi &amp; phản hồi từ ESP32</p>
+          </div>
+          <span class="hw-tag">HTTP Sync</span>
+        </div>
+        <ul class="cmd-log" id="cmdLogList" aria-live="polite">
+          <li class="cmd-empty">Chưa có lệnh điều khiển nào được gửi từ phiên này.</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal xác nhận Reset WiFi -->
+  <div class="modal-backdrop" id="wifiModal" aria-hidden="true">
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="wifiModalTitle" aria-describedby="wifiModalDesc">
+      <h3 id="wifiModalTitle">Reset cấu hình WiFi trên ESP32?</h3>
+      <p id="wifiModalDesc">
+        ESP32 sẽ xóa mạng WiFi đã lưu và phát điểm truy cập <strong class="mono">SMART_SYSTEM_IOT_AP</strong> (địa chỉ <strong class="mono">192.168.4.1</strong>). Thiết bị sẽ tạm ngắt kết nối khỏi Render cho đến khi bạn nhập lại WiFi mới.
+      </p>
+      <div class="btn-pair">
+        <button type="button" class="btn btn-neutral" id="btnCancelWifi">Hủy bỏ</button>
+        <button type="button" class="btn btn-danger" id="btnConfirmWifi">Xác nhận reset WiFi</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast stack -->
+  <div class="toast-region" id="toastRegion" role="status" aria-live="polite"></div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>
