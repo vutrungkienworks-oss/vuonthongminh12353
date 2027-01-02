@@ -25,19 +25,25 @@
     ['LightOn', 'lightOn'],
   ];
 
-  // -------------------- Theme (Industrial Dark default) --------------------
+  // -------------------- Theme (Botanical Light mặc định + chuyển Dark mượt) --------------------
+  const THEME_STORAGE_KEY = 'gh-render-theme-v2';
+
   function applyTheme(theme) {
-    const resolved = theme === 'light' ? 'light' : 'dark';
+    const resolved = theme === 'dark' ? 'dark' : 'light';
     document.documentElement.dataset.theme = resolved;
-    localStorage.setItem('gh-render-theme', resolved);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, resolved);
+    } catch {
+      // ignore storage errors
+    }
     $('icoSun').hidden = resolved === 'light';
     $('icoMoon').hidden = resolved === 'dark';
     const meta = $('metaThemeColor');
-    if (meta) meta.content = resolved === 'dark' ? '#12161b' : '#ffffff';
+    if (meta) meta.content = resolved === 'dark' ? '#13181e' : '#ffffff';
     drawChart();
   }
 
-  applyTheme(localStorage.getItem('gh-render-theme') || 'dark');
+  applyTheme(localStorage.getItem(THEME_STORAGE_KEY) || 'light');
 
   $('btnTheme').addEventListener('click', () => {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -267,8 +273,8 @@
       const raining = Boolean(d.isRaining);
       $('rainIcon').dataset.rain = String(raining);
       $('rainIcon').innerHTML = raining
-        ? '<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 17h12.5a4.5 4.5 0 0 0 .5-8.97A6.5 6.5 0 0 0 8.5 6.8 5 5 0 0 0 8 17z"/><path d="M10 20.5L8.5 24M15 20.5L13.5 24M20 20.5L18.5 24"/></svg>'
-        : '<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="14" cy="14" r="5"/><path d="M14 3v2.5M14 22.5V25M3 14h2.5M22.5 14H25M6.2 6.2l1.8 1.8M20 20l1.8 1.8M21.8 6.2L20 8M8 20l-1.8 1.8"/></svg>';
+        ? '<svg width="24" height="24" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 17h12.5a4.5 4.5 0 0 0 .5-8.97A6.5 6.5 0 0 0 8.5 6.8 5 5 0 0 0 8 17z"/><path d="M10 20.5L8.5 24M15 20.5L13.5 24M20 20.5L18.5 24"/></svg>'
+        : '<svg width="24" height="24" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="14" cy="14" r="5"/><path d="M14 3v2.5M14 22.5V25M3 14h2.5M22.5 14H25M6.2 6.2l1.8 1.8M20 20l1.8 1.8M21.8 6.2L20 8M8 20l-1.8 1.8"/></svg>';
       $('vRain').textContent = raining ? 'Đang mưa' : 'Không mưa';
       $('vRain').style.color = raining ? 'var(--info)' : 'var(--accent)';
       $('rainSub').textContent = raining ? 'Tự tắt bơm; đóng mái nếu đất ẩm cao' : 'Trời khô ráo';
@@ -346,7 +352,7 @@
       ? 'Tự động đèn: Tắt'
       : (lightThr >= 100 ? 'Tự động đèn: Luôn bật' : `Tự bật khi ≤ ${Math.round(lightThr)}%`);
 
-    // Settings inputs (do not overwrite while user is editing)
+    // Settings inputs
     if (!appState.settingsDirty && hasSync) {
       SETTING_FIELDS.forEach(([key, field]) => {
         const val = Math.round(Number(cfg[field] ?? 0));
@@ -368,10 +374,10 @@
     $('sysHeap').textContent = hasSync ? `${Math.round((state.sys?.freeHeap || 0) / 1024)} KB` : '--';
     $('sysLastSeen').textContent = hasSync ? fmtClock(cloud.lastSeenMs) : '--';
 
-    // Command log + toast when an in-flight command completes with ok/error
+    // Command log
     renderCommandLog(cloud.commandLog || []);
 
-    // Append live point to chart history
+    // Chart history
     if (Array.isArray(state.history)) {
       appState.history = state.history;
     } else if (online && state.hasSensorData) {
@@ -391,9 +397,7 @@
       }
     }
     drawChart();
-    if (typeof syncAssistantLiveContext === 'function') {
-      syncAssistantLiveContext();
-    }
+    syncAssistantLiveContext();
   }
 
   function renderCommandLog(list) {
@@ -431,7 +435,6 @@
       li.querySelector('.cmd-detail').textContent = item.detail || '';
       ul.appendChild(li);
 
-      // Thông báo 1 lần khi lệnh mới được ESP32 từ chối hoặc hết hạn
       const key = `${item.id}:${item.status}`;
       if ((item.status === 'error' || item.status === 'expired') && !appState.lastToastCmdIds.has(key)) {
         appState.lastToastCmdIds.add(key);
@@ -443,10 +446,10 @@
   // -------------------- Interactive Canvas Telemetry Chart --------------------
   function getSeriesConfig() {
     const cs = getComputedStyle(document.documentElement);
-    const colDanger = cs.getPropertyValue('--danger').trim() || '#ef4444';
-    const colInfo = cs.getPropertyValue('--info').trim() || '#38bdf8';
-    const colAccent = cs.getPropertyValue('--accent').trim() || '#22c55e';
-    const colWarn = cs.getPropertyValue('--warn').trim() || '#f59e0b';
+    const colDanger = cs.getPropertyValue('--danger').trim() || '#dc2626';
+    const colInfo = cs.getPropertyValue('--info').trim() || '#0284c7';
+    const colAccent = cs.getPropertyValue('--accent').trim() || '#15803d';
+    const colWarn = cs.getPropertyValue('--warn').trim() || '#b45309';
 
     if (appState.chartMode === 'air') {
       return [
@@ -475,8 +478,8 @@
     ctx.clearRect(0, 0, w, h);
 
     const cs = getComputedStyle(document.documentElement);
-    const gridCol = cs.getPropertyValue('--chart-grid').trim() || '#222b35';
-    const txtCol = cs.getPropertyValue('--chart-text').trim() || '#8f9dab';
+    const gridCol = cs.getPropertyValue('--chart-grid').trim() || '#e2e8df';
+    const txtCol = cs.getPropertyValue('--chart-text').trim() || '#506055';
 
     const series = getSeriesConfig();
     $('chartLegend').innerHTML = series
@@ -524,7 +527,6 @@
       return;
     }
 
-    // Draw lines
     for (const sr of series) {
       ctx.beginPath();
       ctx.strokeStyle = sr.color;
@@ -551,7 +553,6 @@
       ctx.stroke();
     }
 
-    // Time axis labels
     ctx.fillStyle = txtCol;
     ctx.font = '11px "IBM Plex Mono", monospace';
     ctx.textAlign = 'left';
@@ -559,7 +560,6 @@
     ctx.textAlign = 'right';
     ctx.fillText(fmtClock(pts[pts.length - 1].ts), w - padR, h - 7);
 
-    // Crosshair inspection
     const idx = appState.hoverIndex;
     const tip = $('chartTooltip');
     if (idx >= 0 && idx < pts.length) {
@@ -621,7 +621,6 @@
     }
   });
 
-  // Chart tabs & window selector
   $('tAir').addEventListener('click', () => {
     appState.chartMode = 'air';
     $('tAir').classList.add('is-active');
@@ -648,7 +647,7 @@
     });
   });
 
-  // -------------------- API Calls --------------------
+  // -------------------- API Calls (ESP32 IoT) --------------------
   async function fetchState(withHistory = false) {
     const refreshBtn = $('btnRefresh');
     refreshBtn.classList.add('is-spinning');
@@ -689,7 +688,6 @@
     }
   }
 
-  // Mode buttons
   $('btnAuto').addEventListener('click', () => {
     postCommand('/api/mode', { manual: false }, $('btnAuto'), 'Đã gửi lệnh chuyển sang TỰ ĐỘNG');
   });
@@ -697,7 +695,6 @@
     postCommand('/api/mode', { manual: true }, $('btnManual'), 'Đã gửi lệnh chuyển sang THỦ CÔNG');
   });
 
-  // Device buttons
   $('bPumpOn').addEventListener('click', () => postCommand('/api/pump', { state: 'on' }, $('bPumpOn'), 'Đã gửi lệnh bật máy bơm'));
   $('bPumpOff').addEventListener('click', () => postCommand('/api/pump', { state: 'off' }, $('bPumpOff'), 'Đã gửi lệnh tắt máy bơm'));
   $('bLightOn').addEventListener('click', () => postCommand('/api/light', { state: 'on' }, $('bLightOn'), 'Đã gửi lệnh bật đèn chiếu cây'));
@@ -706,7 +703,7 @@
   $('bRoofStop').addEventListener('click', () => postCommand('/api/roof', { action: 'stop' }, $('bRoofStop'), 'Đã gửi lệnh dừng màn chắn'));
   $('bRoofOpen').addEventListener('click', () => postCommand('/api/roof', { action: 'open' }, $('bRoofOpen'), 'Đã gửi lệnh mở màn chắn'));
 
-  // Settings form bindings
+  // Settings form
   function setDirty(dirty) {
     appState.settingsDirty = dirty;
     const lbl = $('dirtyLbl');
@@ -751,7 +748,7 @@
     if (ok) setDirty(false);
   });
 
-  // WiFi Reset Modal (accessible Escape + focus restore)
+  // WiFi Reset Modal
   function openModal() {
     appState.modalTrigger = document.activeElement;
     const modal = $('wifiModal');
@@ -830,7 +827,6 @@
     }, 4000);
   }
 
-  // Refresh relative "last seen" labels smoothly every 3s
   setInterval(() => {
     if (!appState.latest || document.hidden) return;
     const cloud = appState.latest.cloud;
@@ -846,7 +842,7 @@
   });
 
   // ============================================================================
-  // TRỢ LÝ NÔNG NGHIỆP THÔNG MINH (OPEN-METEO + GEMINI 3.5 FLASH-LITE + HITL)
+  // TRỢ LÝ NÔNG NGHIỆP THÔNG MINH (BONG BÓNG GÓC PHẢI + POPUP 2 TAB + HITL)
   // ============================================================================
   const PROFILE_STORAGE_KEY = 'gh-agri-profile-v1';
 
@@ -876,13 +872,48 @@
       growthStage: 'Sinh trưởng phát triển',
     },
     weather: null,
+    activeTab: 'chat',
+    popupOpen: false,
     briefLoadedOnce: false,
     briefBusy: false,
     chatBusy: false,
     chatHistory: [],
     proposalsById: new Map(),
+    briefProposalIds: [],
     drawerTrigger: null,
   };
+
+  function updateFabStatusDot() {
+    const dot = $('fabStatusDot');
+    const badge = $('briefTabBadge');
+    if (!dot) return;
+
+    let pendingTotal = 0;
+    for (const prop of aiState.proposalsById.values()) {
+      if (prop && prop.status === 'pending') pendingTotal += 1;
+    }
+
+    let pendingBrief = 0;
+    for (const pid of aiState.briefProposalIds) {
+      const p = aiState.proposalsById.get(pid);
+      if (p && p.status === 'pending') pendingBrief += 1;
+    }
+
+    if (badge) {
+      badge.hidden = pendingBrief === 0;
+      badge.textContent = pendingBrief > 0 ? String(pendingBrief) : '';
+    }
+
+    if (aiState.chatBusy || aiState.briefBusy) {
+      dot.dataset.state = 'busy';
+    } else if (pendingTotal > 0) {
+      dot.dataset.state = 'pending';
+    } else if (!aiState.config.aiConfigured) {
+      dot.dataset.state = 'warn';
+    } else {
+      dot.dataset.state = 'ready';
+    }
+  }
 
   function loadSavedProfile(defaults) {
     try {
@@ -939,7 +970,7 @@
     if (!weather) {
       strip.dataset.tone = 'muted';
       $('wHeadline').textContent = 'Đang tải thời tiết ngoài trời...';
-      $('wSub').textContent = `Vị trí: ${aiState.profile.locationName}`;
+      $('wSub').textContent = `Khu vực: ${aiState.profile.locationName}`;
       chip.dataset.tone = 'muted';
       chip.textContent = 'Open-Meteo';
       return;
@@ -947,7 +978,7 @@
 
     if (!weather.ok) {
       strip.dataset.tone = 'warn';
-      $('wHeadline').textContent = 'Chưa lấy được dữ liệu thời tiết ngoài trời';
+      $('wHeadline').textContent = 'Chưa lấy được thời tiết ngoài trời';
       $('wSub').textContent = weather.error || 'Không thể kết nối Open-Meteo lúc này.';
       chip.dataset.tone = 'warn';
       chip.textContent = 'Thiếu thời tiết';
@@ -967,7 +998,7 @@
     $('wSub').textContent =
       `Ẩm ${c.humidityPct}% · Gió ${fmtNum(c.windKmh, 0)} km/h (giật ${fmtNum(c.gustKmh, 0)}) · UV ${fmtNum(c.uvIndex, 1)} · 6h tới: mưa ${n6.maxRainProbPct}% (${fmtNum(n6.totalRainMm, 1)} mm)`;
     chip.dataset.tone = hasRisk ? 'warn' : 'ok';
-    chip.textContent = hasRisk ? 'Cần lưu ý thời tiết' : 'Thời tiết thuận lợi';
+    chip.textContent = hasRisk ? 'Lưu ý thời tiết' : 'Thuận lợi';
     syncAssistantLiveContext();
   }
 
@@ -1009,30 +1040,30 @@
 
     $('chatCtxEsp').textContent = online
       ? `ESP32: Online (${isManual ? 'Thủ công' : 'Tự động'})`
-      : (hasSync ? 'ESP32: Ngoại tuyến' : 'ESP32: Chờ kết nối');
+      : (hasSync ? 'ESP32: Ngoại tuyến' : 'ESP32: Chờ nối');
 
     if (hasSync && latest?.sensors) {
       const s = latest.sensors;
       const tStr = s.dhtValid ? `${fmtNum(s.tempC, 1)}°C` : '--°C';
-      $('chatCtxSensor').textContent = `Đất ${fmtNum(s.soilPct, 0)}% · Nhiệt ${tStr} · ${s.isRaining ? 'Đang mưa' : 'Không mưa'}`;
+      $('chatCtxSensor').textContent = `Đất ${fmtNum(s.soilPct, 0)}% · Nhiệt ${tStr} · ${s.isRaining ? 'Mưa' : 'Khô'}`;
     } else {
-      $('chatCtxSensor').textContent = 'Cảm biến: Chưa có số đo';
+      $('chatCtxSensor').textContent = 'Cảm biến: Chưa đo';
     }
 
     if (aiState.weather?.ok) {
       const c = aiState.weather.current;
       $('chatCtxWeather').textContent = `Ngoài trời: ${fmtNum(c.tempC, 0)}°C, mưa 6h ${aiState.weather.next6h.maxRainProbPct}%`;
     } else {
-      $('chatCtxWeather').textContent = 'Ngoài trời: Thiếu dữ liệu';
+      $('chatCtxWeather').textContent = 'Ngoài trời: --';
     }
 
-    // Cập nhật trực tiếp trạng thái cảnh báo Auto / Offline trên các thẻ đề xuất đang chờ xác nhận
     document.querySelectorAll('.proposal-card[data-proposal-id]').forEach((card) => {
       const pid = card.dataset.proposalId;
       const prop = aiState.proposalsById.get(pid);
       if (!prop || prop.status !== 'pending') return;
       updateProposalCardLiveState(card, prop);
     });
+    updateFabStatusDot();
   }
 
   function updateProposalCardLiveState(card, prop) {
@@ -1079,14 +1110,14 @@
       if (notice) {
         notice.hidden = false;
         notice.dataset.tone = 'danger';
-        notice.textContent = 'ESP32 đang ngoại tuyến — tạm khóa nút thực thi cho đến khi thiết bị kết nối lại.';
+        notice.textContent = 'ESP32 đang ngoại tuyến — tạm khóa nút thực thi cho đến khi thiết bị nối lại.';
       }
       if (btnExec) btnExec.disabled = true;
     } else if (!isManual) {
       if (notice) {
         notice.hidden = false;
         notice.dataset.tone = 'warn';
-        notice.textContent = 'Hệ thống đang ở chế độ Tự động (Auto) — bấm Đồng ý sẽ tự chuyển sang Thủ công rồi gửi lệnh này.';
+        notice.textContent = 'Đang ở chế độ Tự động — bấm Đồng ý sẽ tự chuyển sang Thủ công rồi gửi lệnh này.';
       }
       if (btnExec) btnExec.disabled = false;
     } else {
@@ -1161,6 +1192,7 @@
     card.appendChild(btns);
 
     updateProposalCardLiveState(card, prop);
+    updateFabStatusDot();
     return card;
   }
 
@@ -1196,6 +1228,7 @@
       document.querySelectorAll(`.proposal-card[data-proposal-id="${proposalId}"]`).forEach((card) => {
         updateProposalCardLiveState(card, aiState.proposalsById.get(proposalId));
       });
+      updateFabStatusDot();
 
       if (decision === 'execute' && data.cloud) {
         render(data);
@@ -1227,7 +1260,7 @@
     return containerEl.childElementCount > 0;
   }
 
-  // -------------------- Quick Brief Card --------------------
+  // -------------------- Quick Brief (Tab 2 trong Popup) --------------------
   function setBriefView(mode) {
     $('briefIdle').hidden = mode !== 'idle';
     $('briefLoading').hidden = mode !== 'loading';
@@ -1238,6 +1271,8 @@
   async function requestQuickBrief(forceRefresh) {
     if (aiState.briefBusy) return;
     aiState.briefBusy = true;
+    updateFabStatusDot();
+
     const btn = $('btnRefreshBrief');
     btn.disabled = true;
     btn.classList.add('is-pending');
@@ -1267,7 +1302,7 @@
         $('briefErrorTitle').textContent = isCfg ? 'Chưa bật GEMINI_API_KEY trên Render.com' : 'Chưa thể tạo tư vấn nhanh';
         $('briefErrorMsg').textContent = data.error || `Yêu cầu thất bại (HTTP ${res.status}).`;
         $('briefToneChip').dataset.tone = isCfg ? 'warn' : 'danger';
-        $('briefToneChip').textContent = isCfg ? 'Chưa cấu hình AI' : 'Tạm lỗi';
+        $('briefToneChip').textContent = isCfg ? 'Chờ API Key' : 'Tạm lỗi';
         setBriefView('error');
         return;
       }
@@ -1307,6 +1342,7 @@
       const propList = $('briefProposalList');
       propList.innerHTML = '';
       const props = Array.isArray(data.proposals) ? data.proposals : [];
+      aiState.briefProposalIds = props.map((p) => p.id);
       if (props.length) {
         for (const p of props) {
           propList.appendChild(createProposalCardEl(p));
@@ -1326,9 +1362,9 @@
         $('briefFallbackNote').hidden = true;
       }
 
-      const cacheTxt = data.cached ? ' (từ cache 5 phút)' : '';
+      const cacheTxt = data.cached ? ' (cache 5 phút)' : '';
       const searchTxt = data.searchGrounded ? ' · Có tra cứu Internet' : '';
-      $('briefStamp').textContent = `Cập nhật lúc ${fmtClock(data.generatedAtMs)}${cacheTxt}${searchTxt}`;
+      $('briefStamp').textContent = `Cập nhật ${fmtClock(data.generatedAtMs)}${cacheTxt}${searchTxt}`;
 
       setBriefView('content');
     } catch {
@@ -1343,6 +1379,7 @@
       btn.disabled = false;
       btn.classList.remove('is-pending');
       btn.textContent = aiState.briefLoadedOnce ? 'Làm mới tư vấn' : 'Phân tích tư vấn';
+      updateFabStatusDot();
     }
   }
 
@@ -1389,13 +1426,13 @@
     }
   }
 
-  // -------------------- Chat Drawer --------------------
+  // -------------------- Popup Open/Close, Tabs & Chat --------------------
   function appendWelcomeMessage() {
     const box = $('chatMessages');
     box.innerHTML = '';
     appendChatBubble({
       role: 'assistant',
-      text: 'Chào bạn! Tôi là **Trợ lý Nông nghiệp Thông minh** đọc trực tiếp cảm biến nhà kính ESP32 và thời tiết khu vực của bạn.\n- Bạn có thể hỏi về **phân bón**, **che chắn mưa nắng/gió**, **tưới tiêu** hoặc **phòng trừ sâu bệnh**.\n- Nếu cần bật/tắt bơm, đèn hoặc đóng/mở mái che, tôi sẽ hiện **Thẻ Đề xuất Hành động** để bạn tự bấm **Đồng ý thực thi** hoặc **Bỏ qua**.',
+      text: 'Chào bạn! Tôi đọc trực tiếp cảm biến nhà kính ESP32 và thời tiết khu vực để hỗ trợ canh tác.\n- Hỏi nhanh về **phân bón**, **che chắn mưa nắng**, **tưới tiêu** hoặc **sâu bệnh**.\n- Khi cần bật/tắt bơm, đèn hoặc đóng/mở mái che, tôi luôn hiện **Thẻ Đề xuất** để bạn tự bấm **Đồng ý thực thi** hoặc **Bỏ qua**.',
       meta: 'Sẵn sàng hỗ trợ',
     });
   }
@@ -1471,22 +1508,55 @@
     return wrap;
   }
 
-  function openChatDrawer(triggerEl) {
+  function setPopupTab(tab) {
+    aiState.activeTab = tab === 'brief' ? 'brief' : 'chat';
+    const isChat = aiState.activeTab === 'chat';
+    $('tabAiChat').classList.toggle('is-active', isChat);
+    $('tabAiChat').setAttribute('aria-selected', String(isChat));
+    $('tabAiBrief').classList.toggle('is-active', !isChat);
+    $('tabAiBrief').setAttribute('aria-selected', String(!isChat));
+    $('paneChat').hidden = !isChat;
+    $('paneBrief').hidden = isChat;
+  }
+
+  function setProfilePanelOpen(open) {
+    const panel = $('popupProfilePanel');
+    const btn = $('btnToggleProfile');
+    panel.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+  }
+
+  function openAssistantPopup(triggerEl) {
+    if (aiState.popupOpen) {
+      closeAssistantPopup();
+      return;
+    }
     aiState.drawerTrigger = triggerEl || document.activeElement;
+    aiState.popupOpen = true;
+    const popup = $('chatDrawer');
     const backdrop = $('chatDrawerBackdrop');
+    popup.classList.add('is-open');
+    popup.setAttribute('aria-hidden', 'false');
     backdrop.classList.add('is-open');
     backdrop.setAttribute('aria-hidden', 'false');
     $('btnChatFab').setAttribute('aria-expanded', 'true');
     syncAssistantLiveContext();
-    setTimeout(() => $('chatInput').focus(), 60);
+    if (aiState.activeTab === 'chat') {
+      setTimeout(() => $('chatInput').focus(), 80);
+    }
   }
 
-  function closeChatDrawer() {
+  function closeAssistantPopup() {
+    if (!aiState.popupOpen) return;
+    aiState.popupOpen = false;
+    const popup = $('chatDrawer');
     const backdrop = $('chatDrawerBackdrop');
-    if (!backdrop.classList.contains('is-open')) return;
+    popup.classList.remove('is-open');
+    popup.setAttribute('aria-hidden', 'true');
     backdrop.classList.remove('is-open');
     backdrop.setAttribute('aria-hidden', 'true');
     $('btnChatFab').setAttribute('aria-expanded', 'false');
+    setProfilePanelOpen(false);
     if (aiState.drawerTrigger && typeof aiState.drawerTrigger.focus === 'function') {
       aiState.drawerTrigger.focus();
     }
@@ -1497,6 +1567,7 @@
     if (!text || aiState.chatBusy) return;
 
     aiState.chatBusy = true;
+    updateFabStatusDot();
     const sendBtn = $('btnSendChat');
     const inputEl = $('chatInput');
     sendBtn.disabled = true;
@@ -1558,18 +1629,32 @@
     } finally {
       aiState.chatBusy = false;
       sendBtn.disabled = false;
+      updateFabStatusDot();
     }
   }
 
-  // -------------------- Event Bindings for AI & Weather --------------------
+  // -------------------- Event Bindings for Popup, Profile & Weather --------------------
   $('btnWeatherRefresh').addEventListener('click', () => fetchWeather(true));
+
+  $('btnChatFab').addEventListener('click', () => openAssistantPopup($('btnChatFab')));
+  $('btnCloseChat').addEventListener('click', closeAssistantPopup);
+  $('chatDrawerBackdrop').addEventListener('click', closeAssistantPopup);
+
+  $('tabAiChat').addEventListener('click', () => setPopupTab('chat'));
+  $('tabAiBrief').addEventListener('click', () => setPopupTab('brief'));
+
+  $('btnToggleProfile').addEventListener('click', () => {
+    const isHidden = $('popupProfilePanel').hidden;
+    setProfilePanelOpen(isHidden);
+    if (isHidden) $('inLocation').focus();
+  });
+  $('btnCloseProfile').addEventListener('click', () => setProfilePanelOpen(false));
 
   $('agriProfileForm').addEventListener('submit', (ev) => {
     ev.preventDefault();
     const nextLoc = $('inLocation').value.trim() || aiState.config.defaults.locationName;
     const locChanged = nextLoc.toLowerCase() !== (aiState.profile.locationName || '').toLowerCase();
     aiState.profile.locationName = nextLoc;
-    // Nếu người dùng tự gõ địa điểm mới khác tên cũ, xóa tọa độ GPS cũ để geocode lại
     if (locChanged) {
       aiState.profile.lat = null;
       aiState.profile.lon = null;
@@ -1578,7 +1663,8 @@
     aiState.profile.growthStage = $('inStage').value || aiState.config.defaults.growthStage;
     saveProfileToStorage();
     syncProfileInputs();
-    showToast('Đã cập nhật hồ sơ canh tác', 'ok');
+    setProfilePanelOpen(false);
+    showToast('Đã cập nhật hồ sơ vườn', 'ok');
     fetchWeather(true);
   });
 
@@ -1620,16 +1706,9 @@
     requestQuickBrief(aiState.briefLoadedOnce);
   });
 
-  $('btnOpenChatFromBrief').addEventListener('click', () => openChatDrawer($('btnOpenChatFromBrief')));
-  $('btnChatFab').addEventListener('click', () => openChatDrawer($('btnChatFab')));
-  $('btnCloseChat').addEventListener('click', closeChatDrawer);
-  $('chatDrawerBackdrop').addEventListener('click', (ev) => {
-    if (ev.target === $('chatDrawerBackdrop')) closeChatDrawer();
-  });
-
   document.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && $('chatDrawerBackdrop').classList.contains('is-open')) {
-      closeChatDrawer();
+    if (ev.key === 'Escape' && aiState.popupOpen) {
+      closeAssistantPopup();
     }
   });
 
@@ -1641,6 +1720,7 @@
 
   document.querySelectorAll('.quick-chip[data-prompt]').forEach((chip) => {
     chip.addEventListener('click', () => {
+      setPopupTab('chat');
       sendChatMessage(chip.dataset.prompt);
     });
   });
@@ -1653,7 +1733,7 @@
   $('chatInput').addEventListener('input', (ev) => {
     const el = ev.target;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(116, el.scrollHeight)}px`;
+    el.style.height = `${Math.min(112, el.scrollHeight)}px`;
   });
 
   $('chatInput').addEventListener('keydown', (ev) => {
@@ -1670,11 +1750,11 @@
       if (res.ok) {
         const cfg = await res.json();
         aiState.config = { ...aiState.config, ...cfg };
-        $('aiModelTag').textContent = cfg.model || 'gemini-3.5-flash-lite';
+        const shortModel = String(cfg.model || 'gemini-3.5-flash-lite').replace(/^gemini-/, '');
+        $('aiModelTag').textContent = shortModel;
         if (!cfg.aiConfigured) {
           $('briefToneChip').dataset.tone = 'warn';
-          $('briefToneChip').textContent = 'Chờ GEMINI_API_KEY';
-          $('agriMetaStatus').textContent = 'Đã sẵn sàng thời tiết · Cần thêm GEMINI_API_KEY trên Render.com để bật AI';
+          $('briefToneChip').textContent = 'Chờ API Key';
         }
       }
     } catch {
@@ -1683,10 +1763,11 @@
     aiState.profile = loadSavedProfile(aiState.config.defaults);
     syncProfileInputs();
     syncAssistantLiveContext();
+    updateFabStatusDot();
     fetchWeather(false);
   }
 
-  // Boot (khởi chạy sau khi cả appState và aiState đã sẵn sàng)
+  // Boot
   fetchState(true);
   startSse();
   startFallbackPolling();

@@ -1,17 +1,17 @@
 <!DOCTYPE html>
-<html lang="vi" data-theme="dark">
+<html lang="vi" data-theme="light">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-  <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" content="#12161b" id="metaThemeColor">
-  <meta name="description" content="Bảng giám sát và điều khiển từ xa hệ thống nhà kính ESP32 qua Render.com — cảm biến DHT22, độ ẩm đất, mưa, ánh sáng, máy bơm, đèn chiếu cây và màn chắn trượt.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#ffffff" id="metaThemeColor">
+  <meta name="description" content="Bảng giám sát, điều khiển nhà kính ESP32 và Trợ lý Nông nghiệp Thông minh trên Render.com.">
   <title>Smart Greenhouse IoT — Giám sát &amp; Điều khiển từ xa</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles.css?v=20270102-ui2">
 </head>
 <body>
   <a class="skip-link" href="#main">Chuyển tới nội dung chính</a>
@@ -20,14 +20,14 @@
     <div class="wrap topbar-in">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4 11.5L12 5l8 6.5V19H4v-7.5z"/>
             <path d="M12 19v-7.5M12 14.5c0-1.6 1.5-2.8 3.3-2.8 0 1.9-1.2 3-3.3 3M12 16c0-1.3-1.4-2.4-3.1-2.4 0 1.7 1.1 2.7 3.1 2.7"/>
           </svg>
         </div>
         <div class="brand-text">
           <h1>Smart Greenhouse IoT</h1>
-          <p class="brand-sub">Điều khiển từ xa qua Render · Dự phòng LAN <span class="mono">smartiot.local</span></p>
+          <p class="brand-sub">Giám sát từ xa Render · Dự phòng LAN <span class="mono">smartiot.local</span></p>
         </div>
       </div>
 
@@ -51,17 +51,17 @@
 
         <div class="topbar-actions">
           <button type="button" class="icon-btn" id="btnRefresh" aria-label="Làm mới dữ liệu ngay" title="Làm mới dữ liệu">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
               <path d="M21 3v6h-6"/>
             </svg>
           </button>
           <button type="button" class="icon-btn" id="btnTheme" aria-label="Chuyển giao diện sáng hoặc tối" title="Chuyển sáng / tối">
-            <svg id="icoSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg width="18" height="18" id="icoSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
               <circle cx="12" cy="12" r="4"/>
               <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
             </svg>
-            <svg id="icoMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <svg width="18" height="18" id="icoMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/>
             </svg>
           </button>
@@ -83,6 +83,35 @@
       <div class="banner-meta">
         <span class="meta-line" id="lastSyncText">Chưa có nhịp đồng bộ</span>
         <a class="lan-link" id="lanFallbackLink" href="http://smartiot.local" target="_blank" rel="noopener noreferrer">Mở Web LAN dự phòng</a>
+      </div>
+    </section>
+
+    <!-- Dải Thời tiết ngoài trời mini (gọn 1 hàng, icon khóa cứng 22px) -->
+    <section class="weather-mini" id="weatherStrip" data-tone="muted" aria-label="Thời tiết ngoài trời">
+      <div class="weather-mini-left">
+        <div class="weather-mini-ico" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v2M5.6 5.6l1.4 1.4M18.4 5.6L17 7M4 13h2M18 13h2"/>
+            <path d="M8.5 13a3.5 3.5 0 1 1 6.7-1.4"/>
+            <path d="M7 19h10a3.5 3.5 0 0 0 .4-6.98A4.8 4.8 0 0 0 8 11.4 3.5 3.5 0 0 0 7 19z"/>
+          </svg>
+        </div>
+        <div class="weather-mini-copy">
+          <div class="weather-mini-top">
+            <strong id="wHeadline">Đang tải thời tiết ngoài trời...</strong>
+            <span class="state-chip" id="wRiskChip" data-tone="muted">Open-Meteo</span>
+          </div>
+          <p class="weather-mini-sub tabular" id="wSub">Tự động cập nhật nhiệt độ, lượng mưa, gió và UV khu vực vườn.</p>
+        </div>
+      </div>
+      <div class="weather-mini-actions">
+        <button type="button" class="btn btn-neutral btn-sm" id="btnWeatherRefresh" aria-label="Cập nhật thời tiết ngoài trời">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+            <path d="M21 3v6h-6"/>
+          </svg>
+          <span>Làm mới</span>
+        </button>
       </div>
     </section>
 
@@ -173,7 +202,7 @@
           </div>
           <div class="rain-readout">
             <div class="rain-icon" id="rainIcon" aria-hidden="true">
-              <svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <svg width="24" height="24" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="14" cy="14" r="5"/>
                 <path d="M14 3v2.5M14 22.5V25M3 14h2.5M22.5 14H25M6.2 6.2l1.8 1.8M20 20l1.8 1.8M21.8 6.2L20 8M8 20l-1.8 1.8"/>
               </svg>
@@ -189,161 +218,6 @@
           </div>
         </article>
       </div>
-    </section>
-
-    <!-- Nhóm 1.5: Trợ lý Nông nghiệp Thông minh (Cảm biến + Thời tiết Open-Meteo + Gemini 3.5 Flash-Lite) -->
-    <section class="agri-section" aria-labelledby="secAgri">
-      <div class="sec-head">
-        <div class="sec-head-left">
-          <h2 id="secAgri">Trợ lý Nông nghiệp Thông minh</h2>
-          <span class="hw-tag" id="aiModelTag">gemini-3.5-flash-lite</span>
-        </div>
-        <span class="sec-meta" id="agriMetaStatus">Kết hợp cảm biến vườn · Thời tiết thực tế · Tìm kiếm Internet</span>
-      </div>
-
-      <!-- Thanh Hồ sơ canh tác gọn nhẹ + Thời tiết ngoài trời -->
-      <div class="panel agri-profile-panel">
-        <div class="weather-strip" id="weatherStrip" data-tone="muted">
-          <div class="weather-main">
-            <div class="weather-badge" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 3v2M5.6 5.6l1.4 1.4M18.4 5.6L17 7M4 13h2M18 13h2"/>
-                <path d="M8.5 13a3.5 3.5 0 1 1 6.7-1.4"/>
-                <path d="M7 19h10a3.5 3.5 0 0 0 .4-6.98A4.8 4.8 0 0 0 8 11.4 3.5 3.5 0 0 0 7 19z"/>
-              </svg>
-            </div>
-            <div class="weather-copy">
-              <div class="weather-headline">
-                <strong id="wHeadline">Đang tải thời tiết ngoài trời...</strong>
-                <span class="state-chip" id="wRiskChip" data-tone="muted">Open-Meteo</span>
-              </div>
-              <p class="weather-sub tabular" id="wSub">Địa điểm mặc định sẽ được đồng bộ từ cấu hình máy chủ.</p>
-            </div>
-          </div>
-          <div class="weather-actions">
-            <button type="button" class="btn btn-neutral btn-sm" id="btnWeatherRefresh">Cập nhật thời tiết</button>
-          </div>
-        </div>
-
-        <form class="profile-form" id="agriProfileForm" novalidate>
-          <div class="profile-field profile-field-loc">
-            <label for="inLocation">Địa điểm vườn</label>
-            <div class="loc-input-row">
-              <input type="text" id="inLocation" maxlength="80" placeholder="VD: Phủ Lý, Hà Nam hoặc Đà Lạt">
-              <button type="button" class="btn btn-neutral btn-sm" id="btnGetGps" title="Lấy tọa độ GPS hiện tại từ trình duyệt">Lấy GPS</button>
-            </div>
-          </div>
-
-          <div class="profile-field">
-            <label for="inCrop">Loại cây trồng</label>
-            <input type="text" id="inCrop" list="cropSuggestions" maxlength="64" placeholder="VD: Cà chua, Rau ăn lá...">
-            <datalist id="cropSuggestions">
-              <option value="Rau ăn lá (cải, xà lách)"></option>
-              <option value="Cà chua"></option>
-              <option value="Dưa lưới"></option>
-              <option value="Dâu tây"></option>
-              <option value="Ớt chuông"></option>
-              <option value="Dưa leo"></option>
-              <option value="Hoa lan / cây cảnh"></option>
-            </datalist>
-          </div>
-
-          <div class="profile-field">
-            <label for="inStage">Giai đoạn sinh trưởng</label>
-            <select id="inStage">
-              <option value="Ươm hạt / Cây con">Ươm hạt / Cây con</option>
-              <option value="Sinh trưởng phát triển" selected>Sinh trưởng phát triển</option>
-              <option value="Ra hoa">Ra hoa</option>
-              <option value="Đậu quả / Nuôi trái">Đậu quả / Nuôi trái</option>
-              <option value="Sắp thu hoạch">Sắp thu hoạch</option>
-            </select>
-          </div>
-
-          <div class="profile-submit">
-            <button type="submit" class="btn btn-neutral btn-sm" id="btnSaveProfile">Áp dụng hồ sơ</button>
-          </div>
-        </form>
-      </div>
-
-      <!-- Thẻ Tư vấn nhanh theo cảm biến + thời tiết -->
-      <article class="panel agri-brief-panel" id="agriBriefPanel">
-        <div class="brief-header">
-          <div>
-            <div class="brief-title-row">
-              <h3 class="panel-h2">Tư vấn nhanh theo cảm biến &amp; thời tiết</h3>
-              <span class="state-chip" id="briefToneChip" data-tone="muted">Sẵn sàng</span>
-            </div>
-            <p class="card-sub" id="briefStamp">Bấm làm mới thủ công khi cần phân tích (cache 5 phút để tiết kiệm quota AI)</p>
-          </div>
-          <div class="brief-actions">
-            <button type="button" class="btn btn-accent btn-sm" id="btnRefreshBrief">Phân tích tư vấn</button>
-            <button type="button" class="btn btn-neutral btn-sm" id="btnOpenChatFromBrief">Mở chat AI</button>
-          </div>
-        </div>
-
-        <div id="briefIdle" class="brief-empty">
-          <p>Nhấn <strong>Phân tích tư vấn</strong> để Trợ lý AI tổng hợp số đo cảm biến ESP32, dự báo mưa nắng 6–24 giờ tới và đưa ra gợi ý phân bón, che chắn cùng đề xuất điều khiển có xác nhận.</p>
-        </div>
-
-        <div id="briefLoading" class="brief-skeleton" hidden aria-live="polite">
-          <div class="skel-line skel-lg"></div>
-          <div class="skel-line"></div>
-          <div class="skel-grid">
-            <div class="skel-box"></div>
-            <div class="skel-box"></div>
-          </div>
-          <p class="skel-note">Đang phân tích cảm biến nhà kính, thời tiết ngoài trời và tra cứu khuyến cáo nông học...</p>
-        </div>
-
-        <div id="briefError" class="brief-alert" data-tone="warn" hidden role="alert">
-          <strong id="briefErrorTitle">Chưa thể tạo tư vấn nhanh</strong>
-          <p id="briefErrorMsg"></p>
-        </div>
-
-        <div id="briefContent" class="brief-content" hidden>
-          <div class="brief-summary-box" id="briefSummaryBox" data-tone="info">
-            <strong id="briefHeadline"></strong>
-            <p id="briefSummary"></p>
-          </div>
-
-          <div class="brief-cards-grid">
-            <div class="brief-subcard">
-              <div class="brief-subhead">
-                <span class="brief-dot" data-tone="info" aria-hidden="true"></span>
-                <h4>Ứng phó thời tiết &amp; che chắn</h4>
-              </div>
-              <p id="briefWeatherAlert"></p>
-            </div>
-
-            <div class="brief-subcard">
-              <div class="brief-subhead">
-                <span class="brief-dot" data-tone="ok" aria-hidden="true"></span>
-                <h4>Phân bón &amp; thời điểm chăm sóc</h4>
-              </div>
-              <p id="briefFertilizerTip"></p>
-            </div>
-          </div>
-
-          <div class="brief-checklist-wrap" id="briefChecklistWrap" hidden>
-            <h4>Việc nên làm hôm nay</h4>
-            <ul class="brief-checklist" id="briefChecklist"></ul>
-          </div>
-
-          <div class="proposal-section" id="briefProposalWrap" hidden>
-            <div class="proposal-sec-head">
-              <h4>Đề xuất thao tác thiết bị (chờ bạn xác nhận)</h4>
-              <span class="foot-note">AI không tự bật/tắt thiết bị khi bạn chưa bấm Đồng ý</span>
-            </div>
-            <div class="proposal-list" id="briefProposalList"></div>
-          </div>
-
-          <div class="sources-wrap" id="briefSourcesWrap" hidden>
-            <span class="sources-label">Nguồn tham khảo Internet:</span>
-            <div class="sources-list" id="briefSourcesList"></div>
-          </div>
-          <p class="fallback-note" id="briefFallbackNote" hidden></p>
-        </div>
-      </article>
     </section>
 
     <!-- Nhóm 2: Chế độ vận hành & Điều khiển cơ cấu chấp hành -->
@@ -554,7 +428,7 @@
             <h2 id="secSystem" class="panel-h2">Chẩn đoán ESP32 &amp; Mạng</h2>
             <p class="card-sub">Thông số phần cứng và đường dẫn dự phòng LAN</p>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <div class="diag-actions">
             <button type="button" class="btn btn-warn btn-sm" id="btnRelayTest">Test 2 Relay (12s)</button>
             <button type="button" class="btn btn-danger btn-sm" id="btnOpenWifiModal">Reset WiFi (AP)</button>
           </div>
@@ -625,64 +499,208 @@
     </div>
   </div>
 
-  <!-- Nút nổi mở Ngăn kéo Chat Trợ lý Nông nghiệp -->
+  <!-- Nút bong bóng nổi dạng viên thuốc (pill) góc dưới-phải -->
   <button type="button" class="chat-fab" id="btnChatFab" aria-haspopup="dialog" aria-controls="chatDrawer" aria-expanded="false">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M21 12a8.5 8.5 0 0 1-12.5 7.5L3 21l1.5-5.2A8.5 8.5 0 1 1 21 12z"/>
-      <path d="M9.5 11.5c0-1.4 1.2-2.5 2.7-2.5 0 1.6-1 2.7-2.7 2.7M12.2 14.5v-3"/>
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
     </svg>
-    <span>Trợ lý AI</span>
+    <span>Trợ lý</span>
+    <span class="fab-status-dot" id="fabStatusDot" data-state="ready" aria-hidden="true"></span>
   </button>
 
-  <!-- Ngăn kéo trượt Chat Trợ lý Nông nghiệp đa năng -->
-  <div class="drawer-backdrop" id="chatDrawerBackdrop" aria-hidden="true">
-    <aside class="chat-drawer" id="chatDrawer" role="dialog" aria-modal="true" aria-labelledby="chatDrawerTitle">
-      <header class="drawer-head">
-        <div class="drawer-title-group">
-          <h2 id="chatDrawerTitle">Trợ lý Nông nghiệp AI</h2>
-          <p class="drawer-sub" id="chatProfileSub">Phủ Lý, Hà Nam · Rau ăn lá</p>
-        </div>
-        <div class="drawer-head-actions">
-          <button type="button" class="btn btn-neutral btn-sm" id="btnClearChat" title="Xóa lịch sử trò chuyện phiên này">Xóa chat</button>
-          <button type="button" class="icon-btn" id="btnCloseChat" aria-label="Đóng khung chat Trợ lý AI">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M18 6L6 18M6 6l12 12"/>
-            </svg>
-          </button>
-        </div>
-      </header>
+  <!-- Lớp nền tối trên Mobile & Cửa sổ Popup Trợ lý Nông nghiệp Thông minh -->
+  <div class="popup-backdrop" id="chatDrawerBackdrop" aria-hidden="true"></div>
 
-      <div class="drawer-context-bar tabular" id="chatContextBar">
-        <span class="ctx-pill" id="chatCtxEsp">ESP32: --</span>
-        <span class="ctx-pill" id="chatCtxSensor">Đất --% · Nhiệt --°C</span>
-        <span class="ctx-pill" id="chatCtxWeather">Ngoài trời: --</span>
+  <aside class="assistant-popup" id="chatDrawer" role="dialog" aria-modal="false" aria-labelledby="chatDrawerTitle" aria-hidden="true">
+    <!-- Header Popup -->
+    <header class="popup-head">
+      <div class="popup-title-group">
+        <div class="popup-title-row">
+          <h2 id="chatDrawerTitle">Trợ lý Nông nghiệp Thông minh</h2>
+          <span class="popup-model-tag mono" id="aiModelTag">3.5-flash-lite</span>
+        </div>
+        <p class="popup-sub" id="chatProfileSub">Phủ Lý, Hà Nam · Rau ăn lá</p>
       </div>
+      <div class="popup-head-actions">
+        <button type="button" class="popup-ico-btn" id="btnToggleProfile" aria-label="Cài đặt hồ sơ vườn" aria-expanded="false" aria-controls="popupProfilePanel" title="Hồ sơ vườn (địa điểm, GPS, cây trồng)">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+        <button type="button" class="popup-ico-btn" id="btnClearChat" aria-label="Xóa lịch sử trò chuyện" title="Xóa lịch sử chat">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>
+          </svg>
+        </button>
+        <button type="button" class="popup-ico-btn" id="btnCloseChat" aria-label="Đóng cửa sổ Trợ lý" title="Đóng (Esc)">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+    </header>
 
+    <!-- Panel Hồ sơ vườn thu gọn (bật/tắt từ nút bánh răng trên header popup) -->
+    <div class="popup-profile-panel" id="popupProfilePanel" hidden>
+      <form class="popup-profile-form" id="agriProfileForm" novalidate>
+        <div class="pfield">
+          <label for="inLocation">Địa điểm vườn</label>
+          <div class="loc-row">
+            <input type="text" id="inLocation" maxlength="80" placeholder="VD: Phủ Lý, Hà Nam hoặc Đà Lạt">
+            <button type="button" class="btn btn-neutral btn-sm" id="btnGetGps">Lấy GPS</button>
+          </div>
+        </div>
+        <div class="pfield-grid">
+          <div class="pfield">
+            <label for="inCrop">Loại cây trồng</label>
+            <input type="text" id="inCrop" list="cropSuggestions" maxlength="64" placeholder="VD: Cà chua, Rau ăn lá">
+            <datalist id="cropSuggestions">
+              <option value="Rau ăn lá (cải, xà lách)"></option>
+              <option value="Cà chua"></option>
+              <option value="Dưa lưới"></option>
+              <option value="Dâu tây"></option>
+              <option value="Ớt chuông"></option>
+              <option value="Dưa leo"></option>
+              <option value="Hoa lan / cây cảnh"></option>
+            </datalist>
+          </div>
+          <div class="pfield">
+            <label for="inStage">Giai đoạn</label>
+            <select id="inStage">
+              <option value="Ươm hạt / Cây con">Ươm hạt / Cây con</option>
+              <option value="Sinh trưởng phát triển" selected>Sinh trưởng phát triển</option>
+              <option value="Ra hoa">Ra hoa</option>
+              <option value="Đậu quả / Nuôi trái">Đậu quả / Nuôi trái</option>
+              <option value="Sắp thu hoạch">Sắp thu hoạch</option>
+            </select>
+          </div>
+        </div>
+        <div class="pfield-actions">
+          <button type="button" class="btn btn-neutral btn-sm" id="btnCloseProfile">Đóng</button>
+          <button type="submit" class="btn btn-accent btn-sm" id="btnSaveProfile">Áp dụng hồ sơ</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- Thanh 2 Tab gọn bên trong Popup -->
+    <div class="popup-tabs" role="tablist" aria-label="Chế độ Trợ lý AI">
+      <button type="button" class="popup-tab is-active" id="tabAiChat" role="tab" aria-selected="true" aria-controls="paneChat">Chat AI</button>
+      <button type="button" class="popup-tab" id="tabAiBrief" role="tab" aria-selected="false" aria-controls="paneBrief">
+        <span>Tư vấn nhanh</span>
+        <span class="tab-badge" id="briefTabBadge" hidden></span>
+      </button>
+    </div>
+
+    <!-- Thanh ngữ cảnh trực tiếp mini -->
+    <div class="popup-context-bar tabular" id="chatContextBar">
+      <span class="ctx-pill" id="chatCtxEsp">ESP32: --</span>
+      <span class="ctx-pill" id="chatCtxSensor">Đất --% · Nhiệt --°C</span>
+      <span class="ctx-pill" id="chatCtxWeather">Ngoài trời: --</span>
+    </div>
+
+    <!-- TAB 1: Chat Trợ lý Nông nghiệp đa năng -->
+    <section class="popup-pane is-active" id="paneChat" role="tabpanel" aria-labelledby="tabAiChat">
       <div class="chat-quick-bar" aria-label="Câu hỏi gợi ý nhanh">
         <button type="button" class="quick-chip" data-prompt="Bón phân gì hôm nay cho phù hợp với cây trồng, độ ẩm đất và thời tiết hiện tại?">Bón phân gì hôm nay?</button>
-        <button type="button" class="quick-chip" data-prompt="Trời sắp mưa hoặc có gió mạnh không? Tôi có cần đóng mái che, phủ bạt hay che lưới gì không?">Trời sắp mưa có cần che chắn?</button>
-        <button type="button" class="quick-chip" data-prompt="Đánh giá giúp tôi độ ẩm đất, nhiệt độ và ánh sáng hiện tại trong nhà kính có ổn không?">Đánh giá cảm biến hiện tại</button>
-        <button type="button" class="quick-chip" data-prompt="Với thời tiết và độ ẩm này nên lưu ý phòng trừ sâu bệnh nào cho cây?">Phòng sâu bệnh theo thời tiết</button>
+        <button type="button" class="quick-chip" data-prompt="Trời sắp mưa hoặc có gió mạnh không? Tôi có cần đóng mái che, phủ bạt hay che lưới gì không?">Mưa gió cần che chắn gì?</button>
+        <button type="button" class="quick-chip" data-prompt="Đánh giá giúp tôi độ ẩm đất, nhiệt độ và ánh sáng hiện tại trong nhà kính có ổn không?">Đánh giá cảm biến</button>
+        <button type="button" class="quick-chip" data-prompt="Với thời tiết và độ ẩm này nên lưu ý phòng trừ sâu bệnh nào cho cây?">Phòng sâu bệnh</button>
       </div>
 
       <div class="chat-messages" id="chatMessages" role="log" aria-live="polite" aria-label="Nội dung trò chuyện với Trợ lý Nông nghiệp"></div>
 
       <form class="chat-composer" id="chatForm">
         <label class="sr-only" for="chatInput">Nhập câu hỏi cho Trợ lý Nông nghiệp</label>
-        <textarea id="chatInput" rows="1" maxlength="1200" placeholder="Hỏi về phân bón, tưới tiêu, che chắn mưa nắng, sâu bệnh..."></textarea>
+        <textarea id="chatInput" rows="1" maxlength="1200" enterkeyhint="send" placeholder="Hỏi phân bón, tưới tiêu, che chắn..."></textarea>
         <button type="submit" class="btn btn-accent chat-send-btn" id="btnSendChat" aria-label="Gửi câu hỏi">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M22 2L11 13"/>
             <path d="M22 2l-7 20-4-9-9-4 20-7z"/>
           </svg>
         </button>
       </form>
-    </aside>
-  </div>
+    </section>
+
+    <!-- TAB 2: Tư vấn nhanh theo cảm biến + thời tiết -->
+    <section class="popup-pane" id="paneBrief" role="tabpanel" aria-labelledby="tabAiBrief" hidden>
+      <div class="brief-pane-scroll">
+        <div class="brief-pane-top">
+          <div>
+            <div class="brief-title-row">
+              <strong>Phân tích tổng hợp vườn</strong>
+              <span class="state-chip" id="briefToneChip" data-tone="muted">Sẵn sàng</span>
+            </div>
+            <p class="brief-stamp" id="briefStamp">Cache 5 phút · Cập nhật thủ công để tiết kiệm quota AI</p>
+          </div>
+          <button type="button" class="btn btn-accent btn-sm" id="btnRefreshBrief">Phân tích tư vấn</button>
+        </div>
+
+        <div id="briefIdle" class="brief-empty">
+          <p>Nhấn <strong>Phân tích tư vấn</strong> để tổng hợp số đo cảm biến ESP32 + dự báo thời tiết 6–24 giờ tới, nhận gợi ý phân bón, che chắn và đề xuất điều khiển có xác nhận.</p>
+        </div>
+
+        <div id="briefLoading" class="brief-skeleton" hidden aria-live="polite">
+          <div class="skel-line skel-lg"></div>
+          <div class="skel-line"></div>
+          <div class="skel-box"></div>
+          <div class="skel-box"></div>
+          <p class="skel-note">Đang phân tích cảm biến nhà kính và dự báo thời tiết...</p>
+        </div>
+
+        <div id="briefError" class="brief-alert" data-tone="warn" hidden role="alert">
+          <strong id="briefErrorTitle">Chưa thể tạo tư vấn nhanh</strong>
+          <p id="briefErrorMsg"></p>
+        </div>
+
+        <div id="briefContent" class="brief-content" hidden>
+          <div class="brief-summary-box" id="briefSummaryBox" data-tone="info">
+            <strong id="briefHeadline"></strong>
+            <p id="briefSummary"></p>
+          </div>
+
+          <div class="brief-subcard">
+            <div class="brief-subhead">
+              <span class="brief-dot" data-tone="info" aria-hidden="true"></span>
+              <h4>Ứng phó thời tiết &amp; che chắn</h4>
+            </div>
+            <p id="briefWeatherAlert"></p>
+          </div>
+
+          <div class="brief-subcard">
+            <div class="brief-subhead">
+              <span class="brief-dot" data-tone="ok" aria-hidden="true"></span>
+              <h4>Phân bón &amp; thời điểm chăm sóc</h4>
+            </div>
+            <p id="briefFertilizerTip"></p>
+          </div>
+
+          <div class="brief-checklist-wrap" id="briefChecklistWrap" hidden>
+            <h4>Việc nên làm hôm nay</h4>
+            <ul class="brief-checklist" id="briefChecklist"></ul>
+          </div>
+
+          <div class="proposal-section" id="briefProposalWrap" hidden>
+            <div class="proposal-sec-head">
+              <h4>Đề xuất thao tác thiết bị</h4>
+              <span class="foot-note">Chỉ chạy khi bạn bấm Đồng ý</span>
+            </div>
+            <div class="proposal-list" id="briefProposalList"></div>
+          </div>
+
+          <div class="sources-wrap" id="briefSourcesWrap" hidden>
+            <span class="sources-label">Nguồn Internet:</span>
+            <div class="sources-list" id="briefSourcesList"></div>
+          </div>
+          <p class="fallback-note" id="briefFallbackNote" hidden></p>
+        </div>
+      </div>
+    </section>
+  </aside>
 
   <!-- Toast stack -->
   <div class="toast-region" id="toastRegion" role="status" aria-live="polite"></div>
 
-  <script src="/app.js" defer></script>
+  <script src="/app.js?v=20270102-ui2" defer></script>
 </body>
 </html>
