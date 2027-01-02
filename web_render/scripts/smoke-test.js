@@ -4,6 +4,7 @@ const assert = require('assert');
 const { spawn } = require('child_process');
 const path = require('path');
 const { createAgriAssistantService } = require('../services/agriAssistantService');
+const { createWeatherService, lookupBuiltinVnLocation, sanitizeClientWeather } = require('../services/weatherService');
 
 const TEST_PORT = 3456;
 const TEST_KEY = 'test-render-api-key-1234567890';
@@ -207,10 +208,10 @@ async function run() {
     assert.ok(weatherRes.status === 200 || weatherRes.status === 502);
     assert.strictEqual(typeof weatherJson.ok, 'boolean');
     if (weatherJson.ok) {
-      assert.strictEqual(weatherJson.provider, 'Open-Meteo');
+      assert.ok(['MET Norway', 'Open-Meteo', 'wttr.in'].includes(weatherJson.provider));
       assert.strictEqual(typeof weatherJson.current.tempC, 'number');
       assert.strictEqual(typeof weatherJson.next6h.maxRainProbPct, 'number');
-      console.log(`[WEATHER OK] ${weatherJson.location.name}: ${weatherJson.current.tempC}°C, ${weatherJson.current.condition}, mưa 6h: ${weatherJson.next6h.maxRainProbPct}%`);
+      console.log(`[WEATHER OK · ${weatherJson.provider}] ${weatherJson.location.name}: ${weatherJson.current.tempC}°C, ${weatherJson.current.condition}, mưa 6h: ${weatherJson.next6h.maxRainProbPct}%`);
     }
 
     // 14. Unit test Human-in-the-Loop confirmation, Auto->Manual auto-switch, dismiss & offline guardrails
@@ -236,25 +237,21 @@ async function run() {
       },
     });
 
-    // Invalid device & redundant off must be rejected
     assert.strictEqual(mockSvc.createProposalForTest('fan', 'on', 'invalid device'), null);
     assert.strictEqual(mockSvc.createProposalForTest('pump', 'off', 'already off'), null);
 
-    // Valid proposal creates pending card WITHOUT auto-executing any command
     const prop1 = mockSvc.createProposalForTest('pump', 'on', 'Độ ẩm đất 24% thấp hơn ngưỡng 35%');
     assert.ok(prop1 && prop1.id);
     assert.strictEqual(prop1.status, 'pending');
     assert.strictEqual(prop1.requiresManualSwitch, true);
     assert.strictEqual(mockQueued.length, 0);
 
-    // Executing when offline must fail 503 and enqueue nothing
     mockOnline = false;
     const offExec = mockSvc.executeConfirmedProposal(prop1.id);
     assert.strictEqual(offExec.ok, false);
     assert.strictEqual(offExec.statusCode, 503);
     assert.strictEqual(mockQueued.length, 0);
 
-    // Executing when online in AUTO mode switches to Manual first, then sends pump:on
     mockOnline = true;
     const okExec = mockSvc.executeConfirmedProposal(prop1.id);
     assert.strictEqual(okExec.ok, true);
@@ -266,12 +263,10 @@ async function run() {
     assert.strictEqual(mockQueued[1].type, 'pump');
     assert.strictEqual(mockQueued[1].payload.state, true);
 
-    // Double execution is blocked (409)
     const dupExec = mockSvc.executeConfirmedProposal(prop1.id);
     assert.strictEqual(dupExec.ok, false);
     assert.strictEqual(dupExec.statusCode, 409);
 
-    // Dismissing blocks subsequent execution (409)
     const prop2 = mockSvc.createProposalForTest('roof', 'close', 'Dự báo mưa to 6 giờ tới');
     assert.ok(prop2 && prop2.id);
     const disRes = mockSvc.dismissProposal(prop2.id);
@@ -280,6 +275,150 @@ async function run() {
     const execAfterDismiss = mockSvc.executeConfirmedProposal(prop2.id);
     assert.strictEqual(execAfterDismiss.ok, false);
     assert.strictEqual(execAfterDismiss.statusCode, 409);
+
+    // 15. Simulate Open-Meteo HTTP 429 -> auto-failover to MET Norway + builtin VN province lookup + clientWeather sanitizer
+    const vnDalat = lookupBuiltinVnLocation('Đà Lạt, Lâm Đồng');
+    assert.ok(vnDalat && Math.abs(vnDalat.lat - 11.9404) < 0.01);
+
+    const weatherCalls = [];
+    const mockWeatherSvc = createWeatherService({
+      providerOrder: ['open_meteo', 'met_norway', 'wttr'],
+      fetchFn: async (url) => {
+        weatherCalls.push(url);
+        if (url.includes('open-meteo.com')) {
+          return { ok: false, status: 429, json: async () => ({ reason: 'Too many requests' }) };
+        }
+        if (url.includes('api.met.no')) {
+          const nowIso = new Date().toISOString();
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              properties: {
+                timeseries: [
+                  {
+                    time: nowIso,
+                    data: {
+                      instant: { details: { air_temperature: 22.4, relative_humidity: 76, wind_speed: 3.0 } },
+                      next_1_hours: { summary: { symbol_code: 'partlycloudy_day' }, details: { precipitation_amount: 0 } },
+                      next_6_hours: { summary: { symbol_code: 'lightrain_day' }, details: { precipitation_amount: 1.8 } },
+                    },
+                  },
+                ],
+              },
+            }),
+          };
+        }
+        throw new Error('Unexpected URL');
+      },
+    });
+    const failoverWeather = await mockWeatherSvc.getWeatherForProfile({ locationName: 'Đà Lạt' });
+    assert.strictEqual(failoverWeather.ok, true);
+    assert.strictEqual(failoverWeather.provider, 'MET Norway');
+    assert.strictEqual(failoverWeather.current.tempC, 22.4);
+    assert.ok(mockWeatherSvc.getCooldownState().openMeteoCooldownUntil > Date.now());
+    assert.ok(weatherCalls.some((u) => u.includes('open-meteo.com')));
+    assert.ok(weatherCalls.some((u) => u.includes('api.met.no')));
+    console.log('[SIMULATION OK] Open-Meteo HTTP 429 -> MET Norway failover + Open-Meteo cooldown verified');
+
+    const cleanedClientWeather = sanitizeClientWeather({
+      ok: true,
+      provider: 'Open-Meteo (trình duyệt)',
+      location: { name: 'Phủ Lý, Hà Nam', lat: 20.5453, lon: 105.9122 },
+      current: { tempC: 24.5, humidityPct: 70, windKmh: 12, condition: 'Ít mây' },
+      next6h: { maxRainProbPct: 20, totalRainMm: 0.4, maxWindKmh: 15, maxGustKmh: 22, tempMinC: 22, tempMaxC: 26, maxUv: 5 },
+    });
+    assert.ok(cleanedClientWeather && cleanedClientWeather.ok && cleanedClientWeather.clientFallback === true);
+
+    // 16. Simulate Gemini 429 on google_search -> auto-disable search + succeed on primary model without search
+    const searchCalls = [];
+    const mockSearchFallbackSvc = createAgriAssistantService({
+      getDeviceSnapshot: () => mockState,
+      getRecentHistory: () => [],
+      isDeviceOnline: () => true,
+      enqueueCommand: () => ({ id: 'x', type: 'pump', label: 'pump' }),
+      logger: { warn: () => {} },
+      createInteractionFn: async (payload) => {
+        searchCalls.push({ model: payload.model, hasSearch: Boolean(payload.tools?.length) });
+        if (payload.tools && payload.tools.length > 0) {
+          const e = new Error('RESOURCE_EXHAUSTED: Quota exceeded for google_search grounding, limit: 0');
+          e.status = 429;
+          throw e;
+        }
+        return {
+          output_text: JSON.stringify({
+            reply: 'Độ ẩm đất đang 24%, nên tưới bổ sung và theo dõi mưa.',
+            proposals: [{ device: 'pump', action: 'on', title: 'Bật máy bơm', reason: 'Đất khô 24%' }],
+          }),
+          steps: [],
+        };
+      },
+    });
+
+    const chatRes1 = await mockSearchFallbackSvc.chatWithAssistant({
+      message: 'Đất khô có nên bật bơm không?',
+      history: [],
+      profile: { locationName: 'Phủ Lý, Hà Nam', crop: 'Cà chua' },
+      weather: failoverWeather,
+    });
+    assert.strictEqual(chatRes1.ok, true);
+    assert.strictEqual(chatRes1.model, 'gemini-3.5-flash-lite');
+    assert.strictEqual(chatRes1.fallbackUsed, false);
+    assert.strictEqual(chatRes1.searchGrounded, false);
+    assert.strictEqual(searchCalls.length, 2);
+    assert.strictEqual(searchCalls[0].hasSearch, true);
+    assert.strictEqual(searchCalls[1].hasSearch, false);
+    assert.ok(mockSearchFallbackSvc.getDiagnosticsState().searchDisabledUntil > Date.now());
+    assert.strictEqual(chatRes1.proposals.length, 1);
+    console.log('[SIMULATION OK] Gemini google_search 429 -> instant fallback without search + cooldown verified');
+
+    // 17. Simulate primary model 429 (limit: 0) -> auto-fallback to gemini-3.1-flash-lite & skip cooling model on next turn
+    const modelCalls = [];
+    const mockModelFallbackSvc = createAgriAssistantService({
+      getDeviceSnapshot: () => mockState,
+      getRecentHistory: () => [],
+      isDeviceOnline: () => true,
+      enqueueCommand: () => ({ id: 'x', type: 'pump', label: 'pump' }),
+      logger: { warn: () => {} },
+      createInteractionFn: async (payload) => {
+        modelCalls.push({ model: payload.model, hasSearch: Boolean(payload.tools?.length) });
+        if (payload.model === 'gemini-3.5-flash-lite') {
+          const e = new Error('429 RESOURCE_EXHAUSTED: Quota exceeded for metric generate_content_free_tier_requests, limit: 0, retryDelay: 45s');
+          e.status = 429;
+          throw e;
+        }
+        return {
+          output_text: JSON.stringify({
+            reply: 'Đã chuyển sang model dự phòng và phân tích xong: trời mát, chưa cần đóng mái.',
+            proposals: [],
+          }),
+          steps: [],
+        };
+      },
+    });
+
+    const fbTurn1 = await mockModelFallbackSvc.chatWithAssistant({
+      message: 'Trời sắp mưa có cần đóng mái không?',
+      history: [],
+      profile: { locationName: 'Phủ Lý, Hà Nam', crop: 'Rau ăn lá' },
+      weather: failoverWeather,
+    });
+    assert.strictEqual(fbTurn1.ok, true);
+    assert.strictEqual(fbTurn1.model, 'gemini-3.1-flash-lite');
+    assert.strictEqual(fbTurn1.fallbackUsed, true);
+
+    // Turn 2: gemini-3.5-flash-lite đang cooldown -> gọi thẳng gemini-3.1-flash-lite ngay lần đầu!
+    const beforeTurn2 = modelCalls.length;
+    const fbTurn2 = await mockModelFallbackSvc.chatWithAssistant({
+      message: 'Bón phân gì hôm nay?',
+      history: [],
+      profile: { locationName: 'Phủ Lý, Hà Nam', crop: 'Rau ăn lá' },
+      weather: failoverWeather,
+    });
+    assert.strictEqual(fbTurn2.ok, true);
+    assert.strictEqual(fbTurn2.model, 'gemini-3.1-flash-lite');
+    assert.strictEqual(modelCalls[beforeTurn2].model, 'gemini-3.1-flash-lite');
+    console.log('[SIMULATION OK] Gemini primary 429 -> fallback gemini-3.1-flash-lite + skip cooling model verified');
 
     console.log('ALL SMOKE TESTS PASSED');
   } finally {

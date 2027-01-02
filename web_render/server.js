@@ -6,7 +6,7 @@ const path = require('path');
 const express = require('express');
 const compression = require('compression');
 const helmet = require('helmet');
-const { getWeatherForProfile } = require('./services/weatherService');
+const { getWeatherForProfile, sanitizeClientWeather } = require('./services/weatherService');
 const { createAgriAssistantService } = require('./services/agriAssistantService');
 
 // Tải file .env khi chạy cục bộ (không phụ thuộc thêm gói dotenv)
@@ -470,6 +470,8 @@ app.get('/health', (req, res) => {
     apiKeyConfigured: Boolean(DEVICE_API_KEY),
     aiConfigured: aiCfg.aiConfigured,
     aiModel: aiCfg.model,
+    aiFallbackModels: aiCfg.fallbackModels,
+    aiSearchPaused: aiCfg.searchTemporarilyPaused,
   });
 });
 
@@ -680,7 +682,9 @@ app.get('/api/assistant/config', (req, res) => {
   res.json({
     aiConfigured: cfg.aiConfigured,
     model: cfg.model,
+    fallbackModels: cfg.fallbackModels,
     searchEnabled: cfg.enableSearch,
+    searchTemporarilyPaused: cfg.searchTemporarilyPaused,
     defaults: cfg.defaults,
     limits: {
       briefCacheMs: cfg.briefCacheMs,
@@ -691,7 +695,7 @@ app.get('/api/assistant/config', (req, res) => {
   });
 });
 
-// Lấy thời tiết thực tế & dự báo ngắn hạn từ Open-Meteo (miễn phí, không cần API key)
+// Lấy thời tiết thực tế & dự báo ngắn hạn đa nguồn (MET Norway -> wttr.in -> Open-Meteo)
 app.get('/api/weather', async (req, res) => {
   const profile = {
     locationName: req.query.location || req.query.locationName || '',
@@ -703,12 +707,19 @@ app.get('/api/weather', async (req, res) => {
   return res.status(weather.ok ? 200 : 502).json(weather);
 });
 
+async function resolveWeatherWithClientFallback(profile, rawClientWeather) {
+  const serverWeather = await getWeatherForProfile(profile);
+  if (serverWeather && serverWeather.ok) return serverWeather;
+  const fallback = sanitizeClientWeather(rawClientWeather);
+  return fallback || serverWeather;
+}
+
 // Thẻ Tư vấn nhanh theo cảm biến ESP32 + thời tiết + Google Search grounding
 app.post('/api/assistant/brief', async (req, res) => {
   const rawProfile = req.body?.profile && typeof req.body.profile === 'object' ? req.body.profile : {};
   const forceRefresh = Boolean(req.body?.forceRefresh);
   const profile = agriAssistant.sanitizeProfile(rawProfile);
-  const weather = await getWeatherForProfile(profile);
+  const weather = await resolveWeatherWithClientFallback(profile, req.body?.clientWeather);
 
   const result = await agriAssistant.generateQuickBrief({
     profile,
@@ -731,7 +742,7 @@ app.post('/api/assistant/chat', async (req, res) => {
   const historyIn = Array.isArray(req.body?.history) ? req.body.history : [];
   const rawProfile = req.body?.profile && typeof req.body.profile === 'object' ? req.body.profile : {};
   const profile = agriAssistant.sanitizeProfile(rawProfile);
-  const weather = await getWeatherForProfile(profile);
+  const weather = await resolveWeatherWithClientFallback(profile, req.body?.clientWeather);
 
   const result = await agriAssistant.chatWithAssistant({
     message,

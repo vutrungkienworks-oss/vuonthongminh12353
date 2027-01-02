@@ -6,6 +6,7 @@ const { GoogleGenAI } = require('@google/genai');
 const PROPOSAL_TTL_MS = 15 * 60 * 1000; // 15 phút
 const MAX_PROPOSALS = 200;
 const MAX_BRIEF_CACHE_ENTRIES = 30;
+const DEFAULT_FALLBACK_MODELS = ['gemini-3.1-flash-lite', 'gemini-helium'];
 
 const VALID_ACTIONS = {
   pump: new Set(['on', 'off']),
@@ -25,7 +26,6 @@ const ACTION_LABELS = {
   roof: { open: 'Mở màn chắn', close: 'Đóng màn chắn', stop: 'Dừng màn chắn' },
 };
 
-// JSON Schema phẳng, tối giản theo chuẩn Structured Outputs của Gemini Interactions API
 const PROPOSAL_ITEM_SCHEMA = {
   type: 'object',
   properties: {
@@ -75,38 +75,118 @@ const CHAT_JSON_SCHEMA = {
   required: ['reply', 'proposals'],
 };
 
+function parseModelList(raw, fallbackList) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return [...fallbackList];
+  }
+  return String(raw)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function extractGeminiErrorMeta(err) {
+  const rawMsg = String(err?.message || err || '');
+  const lower = rawMsg.toLowerCase();
+  const status = Number(err?.status || err?.statusCode || err?.error?.code || 0);
+
+  let errorCode = String(err?.code || err?.error?.status || '').trim();
+  if (!errorCode) {
+    if (lower.includes('resource_exhausted')) errorCode = 'RESOURCE_EXHAUSTED';
+    else if (lower.includes('permission_denied')) errorCode = 'PERMISSION_DENIED';
+    else if (lower.includes('unauthenticated')) errorCode = 'UNAUTHENTICATED';
+    else if (lower.includes('invalid_argument')) errorCode = 'INVALID_ARGUMENT';
+    else if (lower.includes('not_found')) errorCode = 'NOT_FOUND';
+    else if (lower.includes('unavailable')) errorCode = 'UNAVAILABLE';
+  }
+
+  // Trích retryDelay (ví dụ "retryDelay":"42s" hoặc "retry in 18.5s")
+  let retryDelaySec = null;
+  const delayMatch = rawMsg.match(/retryDelay["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)s/i)
+    || rawMsg.match(/retry in\s+(\d+(?:\.\d+)?)s/i);
+  if (delayMatch) {
+    retryDelaySec = Math.max(1, Math.ceil(Number(delayMatch[1])));
+  }
+
+  // Trích quotaMetric nếu Google trả về chi tiết
+  const metricMatch = rawMsg.match(/quotaMetric["']?\s*[:=]\s*["']([^"']+)["']/i);
+  const quotaMetric = metricMatch ? metricMatch[1] : null;
+
+  const isLimitZero = /limit:\s*0\b/i.test(rawMsg)
+    || /"quotaValue"\s*:\s*"0"/i.test(rawMsg)
+    || lower.includes('free_tier') && lower.includes('limit: 0');
+  const isDailyQuota = /perday|daily|requests_per_day/i.test(rawMsg);
+  const isQuotaError = status === 429
+    || errorCode === 'RESOURCE_EXHAUSTED'
+    || lower.includes('quota')
+    || lower.includes('resource_exhausted')
+    || lower.includes('rate limit')
+    || lower.includes('too many requests');
+
+  // Cắt ngắn chi tiết an toàn, không bao giờ in chuỗi khóa API
+  const safeDetail = rawMsg
+    .replace(/(AIza[0-9A-Za-z\-_]{10,}|AQ\.[0-9A-Za-z\-_.]{10,})/g, '[REDACTED_KEY]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 220);
+
+  return {
+    status,
+    errorCode: errorCode || (status ? `HTTP_${status}` : 'UNKNOWN'),
+    retryDelaySec,
+    quotaMetric,
+    isLimitZero,
+    isDailyQuota,
+    isQuotaError,
+    lower,
+    safeDetail,
+  };
+}
+
 function createAgriAssistantService({
   getDeviceSnapshot,
   getRecentHistory,
   enqueueCommand,
   isDeviceOnline,
+  createInteractionFn = null, // Cho phép inject mock trong unit/smoke test
+  logger = console,
 }) {
   const proposalStore = new Map();
   const briefCache = new Map();
   const rateLimitStore = new Map();
+  const modelCooldownUntil = new Map();
+  let searchDisabledUntil = 0;
   let genaiClient = null;
   let cachedApiKey = null;
 
   function getConfig() {
     const apiKey = (process.env.GEMINI_API_KEY || '').trim();
     const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+    const fallbackModels = parseModelList(process.env.GEMINI_FALLBACK_MODELS, DEFAULT_FALLBACK_MODELS)
+      .filter((m) => m !== model);
     const enableSearch = String(process.env.GEMINI_ENABLE_SEARCH ?? 'true').trim().toLowerCase() !== 'false';
-    const timeoutMs = Math.max(8000, Number(process.env.GEMINI_TIMEOUT_MS) || 28000);
+    const timeoutMs = Math.max(8000, Number(process.env.GEMINI_TIMEOUT_MS) || 25000);
     const briefCacheMs = Math.max(0, Number(process.env.AI_BRIEF_CACHE_MS) || 300000);
     const rateLimitMax = Math.max(2, Number(process.env.AI_RATE_LIMIT_MAX) || 8);
     const rateLimitWindowMs = Math.max(10000, Number(process.env.AI_RATE_LIMIT_WINDOW_MS) || 60000);
     const maxHistoryMessages = Math.max(2, Math.min(20, Number(process.env.AI_MAX_HISTORY_MESSAGES) || 10));
+    const searchCooldownMs = Math.max(60000, Number(process.env.GEMINI_SEARCH_COOLDOWN_MS) || 1800000); // 30 phút
+    const modelCooldownMs = Math.max(15000, Number(process.env.GEMINI_MODEL_COOLDOWN_MS) || 120000); // 2 phút
 
     return {
       apiKey,
-      aiConfigured: Boolean(apiKey),
+      aiConfigured: Boolean(apiKey) || typeof createInteractionFn === 'function',
       model,
+      fallbackModels,
       enableSearch,
+      searchTemporarilyPaused: Date.now() < searchDisabledUntil,
       timeoutMs,
       briefCacheMs,
       rateLimitMax,
       rateLimitWindowMs,
       maxHistoryMessages,
+      searchCooldownMs,
+      modelCooldownMs,
       defaults: {
         locationName: (process.env.DEFAULT_LOCATION_NAME || 'Phủ Lý, Hà Nam').trim(),
         lat: Number(process.env.DEFAULT_LAT) || 20.5453,
@@ -128,6 +208,19 @@ function createAgriAssistantService({
       cachedApiKey = cfg.apiKey;
     }
     return genaiClient;
+  }
+
+  async function invokeInteraction(payload) {
+    if (typeof createInteractionFn === 'function') {
+      return createInteractionFn(payload);
+    }
+    const client = getClient();
+    if (!client) {
+      const err = new Error('GEMINI_API_KEY chưa được cấu hình');
+      err.isNotConfigured = true;
+      throw err;
+    }
+    return client.interactions.create(payload);
   }
 
   function checkRateLimit(clientKey) {
@@ -243,14 +336,12 @@ function createAgriAssistantService({
     };
   }
 
-  // Tạo đề xuất an toàn trong kịch bản kiểm thử nội bộ (không dùng từ client bên ngoài)
   function createProposalForTest(device, action, reason) {
     const snap = getDeviceSnapshot();
     const list = registerProposals([{ device, action, title: ACTION_LABELS[device]?.[action] || action, reason }], snap);
     return list[0] || null;
   }
 
-  // Cổng xác nhận Human-in-the-Loop: CHỈ thực thi khi người dùng bấm "Đồng ý thực thi"
   function executeConfirmedProposal(proposalId) {
     const now = Date.now();
     pruneProposals(now);
@@ -277,7 +368,6 @@ function createAgriAssistantService({
     const queuedCommands = [];
     let autoSwitchedToManual = false;
 
-    // Theo lựa chọn Pha 1 của người dùng: tự chuyển sang Thủ công rồi gửi lệnh thiết bị trong 1 thao tác
     if (!snap.manual) {
       const modeCmd = enqueueCommand('mode', { manual: true });
       queuedCommands.push({ id: modeCmd.id, type: modeCmd.type, label: modeCmd.label });
@@ -352,7 +442,7 @@ function createAgriAssistantService({
     if (!Array.isArray(historyPts) || historyPts.length < 2) {
       return 'Chưa có đủ lịch sử đo để tính xu hướng.';
     }
-    const recent = historyPts.slice(-36); // tối đa ~3 phút đến 1 giờ gần nhất
+    const recent = historyPts.slice(-36);
     const first = recent[0];
     const last = recent[recent.length - 1];
     const mins = Math.max(1, Math.round((last.ts - first.ts) / 60000));
@@ -371,15 +461,15 @@ function createAgriAssistantService({
     const roof = snapshot.roof || {};
 
     const lines = [];
-    lines.push(`=== HỒ SƠ CANH TÁC ===`);
+    lines.push('=== HỒ SƠ CANH TÁC ===');
     lines.push(`- Địa điểm: ${profile.locationName}`);
     lines.push(`- Cây trồng: ${profile.crop}`);
     lines.push(`- Giai đoạn sinh trưởng: ${profile.growthStage}`);
     lines.push(`- Thời điểm hiện tại (giờ VN): ${new Date(now).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`);
 
-    lines.push(`\n=== CẢM BIẾN & THIẾT BỊ NHÀ KÍNH ESP32 ===`);
+    lines.push('\n=== CẢM BIẾN & THIẾT BỊ NHÀ KÍNH ESP32 ===');
     if (!hasSync) {
-      lines.push(`- Trạng thái ESP32: CHƯA KẾT NỐI (chưa từng nhận gói cảm biến nào). KHÔNG ĐƯỢC tự bịa số liệu cảm biến!`);
+      lines.push('- Trạng thái ESP32: CHƯA KẾT NỐI (chưa từng nhận gói cảm biến nào). KHÔNG ĐƯỢC tự bịa số liệu cảm biến!');
     } else {
       const agoSec = Math.round(Math.max(0, now - (snapshot.cloud?.lastSeenMs || now)) / 1000);
       lines.push(`- Trạng thái ESP32: ${online ? 'TRỰC TUYẾN (ONLINE)' : `NGOẠI TUYẾN (OFFLINE — dữ liệu cũ cách đây ${agoSec} giây, không thể điều khiển từ xa lúc này)`}`);
@@ -396,7 +486,7 @@ function createAgriAssistantService({
       lines.push(`- ${summarizeRecentTrend(historyPts)}`);
     }
 
-    lines.push(`\n=== THỜI TIẾT THỰC TẾ & DỰ BÁO NGẮN HẠN ===`);
+    lines.push('\n=== THỜI TIẾT THỰC TẾ & DỰ BÁO NGẮN HẠN ===');
     if (!weather || !weather.ok) {
       lines.push(`- Trạng thái thời tiết: KHÔNG LẤY ĐƯỢC (${weather?.error || 'lỗi kết nối'}). Hãy nói rõ với nông dân là dữ liệu thời tiết tạm thiếu, không tự bịa số liệu thời tiết!`);
     } else {
@@ -514,114 +604,241 @@ function createAgriAssistantService({
     }
   }
 
-  function isSearchToolUnavailableError(err) {
-    const msg = String(err?.message || err || '').toLowerCase();
-    const status = Number(err?.status || err?.statusCode || 0);
-    if (msg.includes('google_search') || msg.includes('search grounding') || msg.includes('grounding')) {
+  // Trên Free Tier, bật tools: [{ type: 'google_search' }] thường trả về HTTP 429 / RESOURCE_EXHAUSTED (limit: 0)
+  // hoặc 400/403 — tất cả các trường hợp này phải lập tức fallback tắt google_search và gọi lại model chính!
+  function isSearchToolFallbackError(meta) {
+    if (meta.status === 401) return false; // Sai API key thì không cần thử lại
+    if (meta.status === 400 || meta.status === 403 || meta.isQuotaError) {
       return true;
     }
-    if ((status === 400 || status === 403) && (msg.includes('tool') || msg.includes('not supported') || msg.includes('free tier') || msg.includes('billing'))) {
+    if (meta.lower.includes('google_search') || meta.lower.includes('grounding') || meta.lower.includes('tool')) {
       return true;
     }
     return false;
   }
 
-  function classifyGeminiError(err) {
-    const msg = String(err?.message || err || '');
-    const lower = msg.toLowerCase();
-    const status = Number(err?.status || err?.statusCode || 0);
+  function isModelFallbackEligibleError(meta) {
+    if (meta.status === 401) return false;
+    return meta.isQuotaError || meta.status === 404 || meta.status === 503 || meta.status === 500 || meta.errorCode === 'UNAVAILABLE';
+  }
 
-    if (status === 429 || lower.includes('quota') || lower.includes('resource_exhausted') || lower.includes('rate limit')) {
+  function logGeminiAttempt(level, info) {
+    const fn = logger?.[level] || logger?.warn || console.warn;
+    fn(`[AI][${level.toUpperCase()}] ${JSON.stringify(info)}`);
+  }
+
+  function classifyGeminiError(err, triedModels = []) {
+    const meta = extractGeminiErrorMeta(err);
+    const diagnostic = {
+      httpStatus: meta.status || null,
+      errorCode: meta.errorCode,
+      quotaMetric: meta.quotaMetric,
+      retryAfterSec: meta.retryDelaySec,
+      triedModels,
+      detail: meta.safeDetail,
+    };
+
+    if (meta.isQuotaError) {
+      if (meta.isLimitZero || meta.isDailyQuota) {
+        return {
+          statusCode: 429,
+          code: 'GEMINI_QUOTA_EXHAUSTED',
+          retryAfterSec: meta.retryDelaySec || 60,
+          diagnostic,
+          error: 'Tài khoản Gemini API hiện đã chạm hạn mức ngày hoặc model chưa mở quota miễn phí (limit=0). Hãy kiểm tra hạn mức trong Google AI Studio hoặc thêm GEMINI_FALLBACK_MODELS trên Render.com.',
+        };
+      }
+      const waitHint = meta.retryDelaySec ? `khoảng ${meta.retryDelaySec} giây` : 'khoảng 30–60 giây';
       return {
         statusCode: 429,
         code: 'GEMINI_QUOTA',
-        error: 'Gemini API đang tạm chạm giới hạn lượt gọi (quota). Hãy đợi khoảng 30–60 giây rồi thử lại.',
+        retryAfterSec: meta.retryDelaySec || 30,
+        diagnostic,
+        error: `Gemini API đang tạm chạm giới hạn lượt gọi/phút (RPM) trên cả chuỗi model (${triedModels.join(', ')}). Hãy đợi ${waitHint} rồi thử lại.`,
       };
     }
-    if (status === 401 || status === 403 || lower.includes('api key') || lower.includes('permission_denied') || lower.includes('unauthenticated')) {
+
+    if (meta.status === 401 || meta.status === 403 || meta.lower.includes('api key') || meta.errorCode === 'PERMISSION_DENIED' || meta.errorCode === 'UNAUTHENTICATED') {
       return {
         statusCode: 502,
         code: 'GEMINI_AUTH',
-        error: 'GEMINI_API_KEY không hợp lệ hoặc chưa đủ quyền truy cập mô hình. Hãy kiểm tra lại biến môi trường trên Render.com.',
+        diagnostic,
+        error: 'GEMINI_API_KEY không hợp lệ hoặc chưa đủ quyền truy cập mô hình. Nếu bạn vừa tạo khóa AQ. mới trên Google AI Studio, hãy đợi khoảng 1 phút để khóa kích hoạt rồi thử lại.',
       };
     }
-    if (lower.includes('timeout') || lower.includes('aborted') || err?.name === 'AbortError') {
+
+    if (meta.lower.includes('timeout') || meta.lower.includes('aborted') || err?.name === 'AbortError') {
       return {
         statusCode: 504,
         code: 'GEMINI_TIMEOUT',
+        diagnostic,
         error: 'Trợ lý AI phản hồi quá chậm do mạng hoặc dịch vụ đang bận. Vui lòng thử lại.',
       };
     }
+
     return {
       statusCode: 502,
       code: 'GEMINI_ERROR',
+      diagnostic,
       error: 'Không thể kết nối tới Gemini API lúc này. Dữ liệu cảm biến và điều khiển trực tiếp vẫn hoạt động bình thường.',
     };
   }
 
+  function orderCandidateModels(cfg) {
+    const now = Date.now();
+    const allModels = [cfg.model, ...cfg.fallbackModels];
+    const ready = [];
+    const cooling = [];
+    for (const m of allModels) {
+      const until = modelCooldownUntil.get(m) || 0;
+      if (now >= until) ready.push(m);
+      else cooling.push({ model: m, until });
+    }
+    cooling.sort((a, b) => a.until - b.until);
+    return [...ready, ...cooling.map((x) => x.model)];
+  }
+
   async function callGeminiInteraction({ input, systemInstruction, schema }) {
     const cfg = getConfig();
-    const client = getClient();
-    if (!client) {
+    if (!cfg.aiConfigured) {
       const err = new Error('GEMINI_API_KEY chưa được cấu hình');
       err.isNotConfigured = true;
       throw err;
     }
 
-    const basePayload = {
-      model: cfg.model,
-      input,
-      system_instruction: systemInstruction,
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema,
-      },
-    };
-
-    let searchGrounded = false;
+    const candidates = orderCandidateModels(cfg);
+    const triedModels = [];
+    let lastError = null;
     let searchFallbackNote = null;
 
-    if (cfg.enableSearch) {
+    for (const modelName of candidates) {
+      triedModels.push(modelName);
+      const basePayload = {
+        model: modelName,
+        input,
+        system_instruction: systemInstruction,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema,
+        },
+      };
+
+      const canUseSearch = cfg.enableSearch && Date.now() >= searchDisabledUntil;
+
+      if (canUseSearch) {
+        try {
+          const interaction = await invokeInteraction({
+            ...basePayload,
+            tools: [{ type: 'google_search' }],
+          });
+          const sources = extractCitations(interaction);
+          const queries = extractSearchQueries(interaction);
+          return {
+            interaction,
+            text: interaction.output_text || '',
+            sources,
+            queries,
+            searchRequested: true,
+            searchGrounded: sources.length > 0 || queries.length > 0,
+            searchFallbackNote: null,
+            model: modelName,
+            fallbackUsed: modelName !== cfg.model,
+          };
+        } catch (err) {
+          const meta = extractGeminiErrorMeta(err);
+          logGeminiAttempt('warn', {
+            phase: 'with_search',
+            model: modelName,
+            withSearch: true,
+            status: meta.status,
+            errorCode: meta.errorCode,
+            retryDelaySec: meta.retryDelaySec,
+            quotaMetric: meta.quotaMetric,
+            detail: meta.safeDetail,
+          });
+          if (!isSearchToolFallbackError(meta)) {
+            throw err;
+          }
+          // Tạm tắt google_search theo cooldown và gọi lại ngay không dùng search bằng chính model này
+          searchDisabledUntil = Date.now() + cfg.searchCooldownMs;
+          searchFallbackNote = 'Google Search grounding tạm không khả dụng trên gói API hiện tại; đã tự động chuyển sang tư vấn trực tiếp từ cảm biến + thời tiết thực tế.';
+        }
+      } else if (cfg.enableSearch && Date.now() < searchDisabledUntil) {
+        searchFallbackNote = 'Đang tạm tắt Google Search grounding (chế độ tiết kiệm quota Free Tier); đang tư vấn từ cảm biến + thời tiết thực tế.';
+      }
+
+      // Gọi model không kèm google_search
       try {
-        const interaction = await client.interactions.create({
-          ...basePayload,
-          tools: [{ type: 'google_search' }],
-        });
-        const sources = extractCitations(interaction);
-        const queries = extractSearchQueries(interaction);
-        searchGrounded = sources.length > 0 || queries.length > 0;
+        const interaction = await invokeInteraction(basePayload);
         return {
           interaction,
           text: interaction.output_text || '',
-          sources,
-          queries,
-          searchRequested: true,
-          searchGrounded,
-          searchFallbackNote: null,
-          model: cfg.model,
+          sources: [],
+          queries: [],
+          searchRequested: cfg.enableSearch,
+          searchGrounded: false,
+          searchFallbackNote,
+          model: modelName,
+          fallbackUsed: modelName !== cfg.model,
         };
       } catch (err) {
-        if (!isSearchToolUnavailableError(err)) {
+        lastError = err;
+        const meta = extractGeminiErrorMeta(err);
+        logGeminiAttempt('warn', {
+          phase: 'without_search',
+          model: modelName,
+          withSearch: false,
+          status: meta.status,
+          errorCode: meta.errorCode,
+          retryDelaySec: meta.retryDelaySec,
+          quotaMetric: meta.quotaMetric,
+          isLimitZero: meta.isLimitZero,
+          detail: meta.safeDetail,
+        });
+
+        // Nếu là lỗi không thể fallback model (ví dụ 401 sai key), dừng ngay
+        if (!isModelFallbackEligibleError(meta)) {
+          err.triedModels = triedModels;
           throw err;
         }
-        // Tự động fallback không dùng google_search (thường gặp trên Free Tier của gemini-3.5-flash-lite)
-        searchFallbackNote = 'Tài khoản Gemini API hiện tại chưa bật Google Search grounding; đã chuyển sang tư vấn trực tiếp bằng cảm biến + thời tiết thực tế.';
+
+        // Đặt cooldown cho model vừa chạm quota/lỗi để các lượt sau bỏ qua ngay
+        const cooldownMs = (meta.isLimitZero || meta.isDailyQuota)
+          ? Math.max(cfg.modelCooldownMs, 30 * 60 * 1000)
+          : Math.max(cfg.modelCooldownMs, (meta.retryDelaySec || 0) * 1000);
+        modelCooldownUntil.set(modelName, Date.now() + cooldownMs);
+
+        // Nếu là RPM thoáng qua rất ngắn và không còn model nào khác, thử backoff nhẹ 1 lần (<= 1.2s)
+        if (candidates.length === 1 && meta.retryDelaySec && meta.retryDelaySec <= 2) {
+          await new Promise((r) => setTimeout(r, Math.min(1200, meta.retryDelaySec * 1000)));
+          try {
+            const retryInteraction = await invokeInteraction(basePayload);
+            modelCooldownUntil.delete(modelName);
+            return {
+              interaction: retryInteraction,
+              text: retryInteraction.output_text || '',
+              sources: [],
+              queries: [],
+              searchRequested: cfg.enableSearch,
+              searchGrounded: false,
+              searchFallbackNote,
+              model: modelName,
+              fallbackUsed: false,
+            };
+          } catch (retryErr) {
+            lastError = retryErr;
+          }
+        }
       }
     }
 
-    const interaction = await client.interactions.create(basePayload);
-    return {
-      interaction,
-      text: interaction.output_text || '',
-      sources: [],
-      queries: [],
-      searchRequested: cfg.enableSearch,
-      searchGrounded: false,
-      searchFallbackNote,
-      model: cfg.model,
-    };
+    if (lastError) {
+      lastError.triedModels = triedModels;
+      throw lastError;
+    }
+    throw new Error('Không có mô hình Gemini khả dụng.');
   }
 
   function makeBriefCacheKey(profile, snapshot, weather) {
@@ -660,7 +877,6 @@ function createAgriAssistantService({
     if (!forceRefresh && cfg.briefCacheMs > 0) {
       const cached = briefCache.get(cacheKey);
       if (cached && now - cached.ts < cfg.briefCacheMs) {
-        // Re-serialize proposals để cập nhật trạng thái pending/executed/online mới nhất
         const freshProposals = cached.proposalIds
           .map((pid) => proposalStore.get(pid))
           .filter(Boolean)
@@ -742,6 +958,7 @@ function createAgriAssistantService({
       const responseData = {
         generatedAtMs: now,
         model: res.model,
+        fallbackUsed: Boolean(res.fallbackUsed),
         profile,
         weather,
         brief,
@@ -779,7 +996,7 @@ function createAgriAssistantService({
           error: 'Máy chủ chưa cấu hình biến môi trường GEMINI_API_KEY.',
         };
       }
-      const mapped = classifyGeminiError(err);
+      const mapped = classifyGeminiError(err, err?.triedModels || [cfg.model]);
       return { ok: false, ...mapped };
     }
   }
@@ -815,7 +1032,6 @@ function createAgriAssistantService({
     const snapshot = getDeviceSnapshot();
     const contextBlock = buildContextBlock(profile, snapshot, weather, getRecentHistory());
 
-    // Cắt lịch sử chat tối đa AI_MAX_HISTORY_MESSAGES (10 tin nhắn) để tiết kiệm token & bảo vệ quota
     const cleanHistory = Array.isArray(history)
       ? history
           .slice(-cfg.maxHistoryMessages)
@@ -854,6 +1070,7 @@ function createAgriAssistantService({
         ok: true,
         generatedAtMs: Date.now(),
         model: res.model,
+        fallbackUsed: Boolean(res.fallbackUsed),
         reply: replyText,
         proposals,
         sources: res.sources,
@@ -870,7 +1087,7 @@ function createAgriAssistantService({
           error: 'Máy chủ chưa cấu hình GEMINI_API_KEY.',
         };
       }
-      const mapped = classifyGeminiError(err);
+      const mapped = classifyGeminiError(err, err?.triedModels || [cfg.model]);
       return { ok: false, ...mapped };
     }
   }
@@ -883,9 +1100,14 @@ function createAgriAssistantService({
     executeConfirmedProposal,
     dismissProposal,
     createProposalForTest,
+    getDiagnosticsState: () => ({
+      searchDisabledUntil,
+      modelCooldowns: Object.fromEntries(modelCooldownUntil.entries()),
+    }),
   };
 }
 
 module.exports = {
   createAgriAssistantService,
+  extractGeminiErrorMeta,
 };

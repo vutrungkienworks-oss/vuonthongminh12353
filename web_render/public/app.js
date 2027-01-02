@@ -1002,6 +1002,99 @@
     syncAssistantLiveContext();
   }
 
+  const CLIENT_WMO_VI = {
+    0: 'Trời quang', 1: 'Ít mây', 2: 'Mây rải rác', 3: 'Nhiều mây',
+    45: 'Có sương mù', 48: 'Sương mù dày', 51: 'Mưa phùn nhẹ', 53: 'Mưa phùn vừa',
+    55: 'Mưa phùn dày', 61: 'Mưa nhẹ', 63: 'Mưa vừa', 65: 'Mưa to',
+    80: 'Mưa rào nhẹ', 81: 'Mưa rào vừa', 82: 'Mưa rào rất to', 95: 'Mưa dông',
+  };
+
+  async function fetchWeatherFromBrowserFallback(locationHint) {
+    const lat = Number(locationHint?.lat ?? aiState.profile.lat ?? aiState.config.defaults.lat ?? 20.5453);
+    const lon = Number(locationHint?.lon ?? aiState.profile.lon ?? aiState.config.defaults.lon ?? 105.9122);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+
+    const url =
+      'https://api.open-meteo.com/v1/forecast' +
+      `?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}` +
+      '&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,rain,weather_code,wind_speed_10m,wind_gusts_10m,uv_index,is_day' +
+      '&hourly=temperature_2m,precipitation_probability,precipitation,wind_speed_10m,wind_gusts_10m,uv_index' +
+      '&forecast_days=2&timezone=Asia%2FHo_Chi_Minh';
+
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) return null;
+    const raw = await res.json();
+    const cur = raw?.current;
+    if (!cur) return null;
+
+    const hourly = raw.hourly || {};
+    const times = Array.isArray(hourly.time) ? hourly.time : [];
+    let startIdx = times.findIndex((t) => t >= String(cur.time || ''));
+    if (startIdx < 0) startIdx = 0;
+    const slice = (arr, n) => (Array.isArray(arr) ? arr.slice(startIdx, startIdx + n).map(Number).filter(Number.isFinite) : []);
+    const sMax = (arr, fb = 0) => (arr.length ? Math.max(...arr) : fb);
+    const sMin = (arr, fb = 0) => (arr.length ? Math.min(...arr) : fb);
+    const sSum = (arr) => arr.reduce((a, b) => a + b, 0);
+
+    const tempC = Number(Number(cur.temperature_2m ?? 0).toFixed(1));
+    const next6h = {
+      maxRainProbPct: Math.round(sMax(slice(hourly.precipitation_probability, 6), 0)),
+      totalRainMm: Number(sSum(slice(hourly.precipitation, 6)).toFixed(1)),
+      maxWindKmh: Number(sMax(slice(hourly.wind_speed_10m, 6), Number(cur.wind_speed_10m) || 0).toFixed(1)),
+      maxGustKmh: Number(sMax(slice(hourly.wind_gusts_10m, 6), Number(cur.wind_gusts_10m) || 0).toFixed(1)),
+      tempMinC: Number(sMin(slice(hourly.temperature_2m, 6), tempC).toFixed(1)),
+      tempMaxC: Number(sMax(slice(hourly.temperature_2m, 6), tempC).toFixed(1)),
+      maxUv: Number(sMax(slice(hourly.uv_index, 6), Number(cur.uv_index) || 0).toFixed(1)),
+    };
+    const next24h = {
+      maxRainProbPct: Math.round(sMax(slice(hourly.precipitation_probability, 24), next6h.maxRainProbPct)),
+      totalRainMm: Number(sSum(slice(hourly.precipitation, 24)).toFixed(1)),
+      maxWindKmh: Number(sMax(slice(hourly.wind_speed_10m, 24), next6h.maxWindKmh).toFixed(1)),
+      maxGustKmh: Number(sMax(slice(hourly.wind_gusts_10m, 24), next6h.maxGustKmh).toFixed(1)),
+      tempMinC: Number(sMin(slice(hourly.temperature_2m, 24), next6h.tempMinC).toFixed(1)),
+      tempMaxC: Number(sMax(slice(hourly.temperature_2m, 24), next6h.tempMaxC).toFixed(1)),
+      maxUv: Number(sMax(slice(hourly.uv_index, 24), next6h.maxUv).toFixed(1)),
+    };
+
+    const risks = [];
+    if (next6h.totalRainMm >= 10 || next6h.maxRainProbPct >= 75) risks.push('Mưa lớn trong 6 giờ tới');
+    else if (next6h.maxRainProbPct >= 50) risks.push('Có khả năng mưa trong 6 giờ tới');
+    if (next24h.maxGustKmh >= 40) risks.push('Gió giật mạnh');
+    if (tempC >= 36 || next24h.maxUv >= 9) risks.push('Nắng gắt / UV cao');
+
+    return {
+      ok: true,
+      unavailable: false,
+      provider: 'Open-Meteo (trình duyệt)',
+      fetchedAtMs: Date.now(),
+      cached: false,
+      clientFallback: true,
+      location: {
+        name: locationHint?.name || aiState.profile.locationName || 'Khu vực vườn',
+        lat,
+        lon,
+        source: 'client_browser',
+      },
+      current: {
+        observedAt: cur.time || null,
+        tempC,
+        apparentTempC: Number(Number(cur.apparent_temperature ?? tempC).toFixed(1)),
+        humidityPct: Math.round(Number(cur.relative_humidity_2m ?? 0)),
+        rainMm: Number(Number(cur.rain ?? cur.precipitation ?? 0).toFixed(1)),
+        windKmh: Number(Number(cur.wind_speed_10m ?? 0).toFixed(1)),
+        gustKmh: Number(Number(cur.wind_gusts_10m ?? 0).toFixed(1)),
+        uvIndex: Number(Number(cur.uv_index ?? 0).toFixed(1)),
+        isDay: cur.is_day === 1,
+        weatherCode: Number(cur.weather_code ?? 0),
+        condition: CLIENT_WMO_VI[Number(cur.weather_code)] || 'Thời tiết thay đổi',
+      },
+      next6h,
+      next24h,
+      daily: [],
+      risks,
+    };
+  }
+
   async function fetchWeather(showErrorToast = false) {
     const btn = $('btnWeatherRefresh');
     btn.disabled = true;
@@ -1016,16 +1109,35 @@
         params.set('location', aiState.profile.locationName);
       }
       const res = await fetch(`/api/weather?${params.toString()}`, { cache: 'no-store' });
-      const data = await res.json().catch(() => ({ ok: false, error: 'Lỗi đọc dữ liệu thời tiết' }));
+      let data = await res.json().catch(() => ({ ok: false, error: 'Lỗi đọc dữ liệu thời tiết' }));
+
+      // Lớp dự phòng phía trình duyệt: nếu toàn bộ nguồn trên server Render bị 429/lỗi mạng, gọi thẳng Open-Meteo bằng IP trình duyệt
+      if (!data.ok && data.location?.source !== 'not_found') {
+        try {
+          const browserWeather = await fetchWeatherFromBrowserFallback(data.location);
+          if (browserWeather && browserWeather.ok) {
+            data = browserWeather;
+          }
+        } catch {
+          // giữ nguyên lỗi server để báo trung thực
+        }
+      }
+
       aiState.weather = data;
       renderWeatherStrip(data);
       if (!data.ok && showErrorToast) {
         showToast(data.error || 'Không lấy được thời tiết', 'warn');
       }
     } catch {
-      aiState.weather = { ok: false, error: 'Không kết nối được tới endpoint thời tiết.' };
+      let fallbackData = null;
+      try {
+        fallbackData = await fetchWeatherFromBrowserFallback(null);
+      } catch {
+        // ignore
+      }
+      aiState.weather = fallbackData || { ok: false, error: 'Không kết nối được tới endpoint thời tiết.' };
       renderWeatherStrip(aiState.weather);
-      if (showErrorToast) showToast('Không thể cập nhật thời tiết lúc này', 'warn');
+      if (!aiState.weather.ok && showErrorToast) showToast('Không thể cập nhật thời tiết lúc này', 'warn');
     } finally {
       btn.disabled = false;
       btn.classList.remove('is-pending');
@@ -1288,6 +1400,7 @@
         body: JSON.stringify({
           profile: aiState.profile,
           forceRefresh: Boolean(forceRefresh),
+          clientWeather: aiState.weather?.ok ? aiState.weather : null,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1586,6 +1699,7 @@
           message: text,
           history: historyToSend,
           profile: aiState.profile,
+          clientWeather: aiState.weather?.ok ? aiState.weather : null,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1609,6 +1723,7 @@
       }
 
       const metaParts = [fmtClock(data.generatedAtMs)];
+      if (data.fallbackUsed && data.model) metaParts.push(`Dự phòng: ${data.model}`);
       if (data.searchGrounded) metaParts.push('Có tra cứu Internet');
       appendChatBubble({
         role: 'assistant',
