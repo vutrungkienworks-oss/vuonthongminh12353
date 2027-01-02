@@ -232,10 +232,10 @@
     } else if (hasSync) {
       $('vTemp').textContent = '--,-';
       $('vHumi').textContent = '--,-';
-      setBar('barTemp', 0, '--danger');
-      setBar('barHumi', 0, '--danger');
-      $('tempTag').dataset.tone = 'danger';
-      $('tempTag').textContent = 'Lỗi DHT22';
+      setBar('barTemp', 0, '--muted-soft');
+      setBar('barHumi', 0, '--muted-soft');
+      $('tempTag').dataset.tone = 'muted';
+      $('tempTag').textContent = 'Đang cập nhật';
       $('vpdVal').dataset.tone = 'muted';
       $('vpdVal').textContent = 'VPD: --';
     }
@@ -295,6 +295,7 @@
       $(id).disabled = !canManualControl;
     });
     $('btnSaveSettings').disabled = !online;
+    $('btnRelayTest').disabled = !online;
     $('btnOpenWifiModal').disabled = !online;
 
     // Queue indicator
@@ -390,6 +391,9 @@
       }
     }
     drawChart();
+    if (typeof syncAssistantLiveContext === 'function') {
+      syncAssistantLiveContext();
+    }
   }
 
   function renderCommandLog(list) {
@@ -582,7 +586,7 @@
           ctx.arc(x, y, 4, 0, Math.PI * 2);
           ctx.fill();
         }
-        const valTxt = invalid ? 'Lỗi DHT22' : `${fmtNum(p[sr.k], 1)} ${sr.unit}`;
+        const valTxt = invalid ? '--' : `${fmtNum(p[sr.k], 1)} ${sr.unit}`;
         lines.push(`<span style="color:${sr.color}">●</span> ${valTxt}`);
       }
       tip.innerHTML = lines.join('<br>');
@@ -765,6 +769,9 @@
     }
   }
 
+  $('btnRelayTest').addEventListener('click', () => {
+    postCommand('/api/relay/test', {}, $('btnRelayTest'), 'Bắt đầu test 2 relay (4 bước x 3 giây — xem trạng thái trên thanh thông báo)');
+  });
   $('btnOpenWifiModal').addEventListener('click', openModal);
   $('btnCancelWifi').addEventListener('click', closeModal);
   $('wifiModal').addEventListener('click', (ev) => {
@@ -838,8 +845,850 @@
     if (!document.hidden) fetchState(true);
   });
 
-  // Boot
+  // ============================================================================
+  // TRỢ LÝ NÔNG NGHIỆP THÔNG MINH (OPEN-METEO + GEMINI 3.5 FLASH-LITE + HITL)
+  // ============================================================================
+  const PROFILE_STORAGE_KEY = 'gh-agri-profile-v1';
+
+  const aiState = {
+    config: {
+      aiConfigured: false,
+      model: 'gemini-3.5-flash-lite',
+      searchEnabled: true,
+      defaults: {
+        locationName: 'Phủ Lý, Hà Nam',
+        lat: 20.5453,
+        lon: 105.9122,
+        crop: 'Rau ăn lá / Cà chua',
+        growthStage: 'Sinh trưởng phát triển',
+      },
+      limits: {
+        briefCacheMs: 300000,
+        rateLimitMax: 8,
+        maxHistoryMessages: 10,
+      },
+    },
+    profile: {
+      locationName: 'Phủ Lý, Hà Nam',
+      lat: null,
+      lon: null,
+      crop: 'Rau ăn lá / Cà chua',
+      growthStage: 'Sinh trưởng phát triển',
+    },
+    weather: null,
+    briefLoadedOnce: false,
+    briefBusy: false,
+    chatBusy: false,
+    chatHistory: [],
+    proposalsById: new Map(),
+    drawerTrigger: null,
+  };
+
+  function loadSavedProfile(defaults) {
+    try {
+      const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          locationName: String(parsed.locationName || defaults.locationName).trim(),
+          lat: parsed.lat !== undefined && parsed.lat !== null && parsed.lat !== '' ? Number(parsed.lat) : null,
+          lon: parsed.lon !== undefined && parsed.lon !== null && parsed.lon !== '' ? Number(parsed.lon) : null,
+          crop: String(parsed.crop || defaults.crop).trim(),
+          growthStage: String(parsed.growthStage || defaults.growthStage).trim(),
+        };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {
+      locationName: defaults.locationName,
+      lat: null,
+      lon: null,
+      crop: defaults.crop,
+      growthStage: defaults.growthStage,
+    };
+  }
+
+  function saveProfileToStorage() {
+    try {
+      localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(aiState.profile));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function syncProfileInputs() {
+    $('inLocation').value = aiState.profile.locationName || '';
+    $('inCrop').value = aiState.profile.crop || '';
+    const stageEl = $('inStage');
+    const stageVal = aiState.profile.growthStage || 'Sinh trưởng phát triển';
+    const hasOpt = Array.from(stageEl.options).some((o) => o.value === stageVal);
+    if (!hasOpt && stageVal) {
+      const opt = document.createElement('option');
+      opt.value = stageVal;
+      opt.textContent = stageVal;
+      stageEl.appendChild(opt);
+    }
+    stageEl.value = stageVal;
+    $('chatProfileSub').textContent = `${aiState.profile.locationName} · ${aiState.profile.crop} (${aiState.profile.growthStage})`;
+  }
+
+  function renderWeatherStrip(weather) {
+    const strip = $('weatherStrip');
+    const chip = $('wRiskChip');
+    if (!weather) {
+      strip.dataset.tone = 'muted';
+      $('wHeadline').textContent = 'Đang tải thời tiết ngoài trời...';
+      $('wSub').textContent = `Vị trí: ${aiState.profile.locationName}`;
+      chip.dataset.tone = 'muted';
+      chip.textContent = 'Open-Meteo';
+      return;
+    }
+
+    if (!weather.ok) {
+      strip.dataset.tone = 'warn';
+      $('wHeadline').textContent = 'Chưa lấy được dữ liệu thời tiết ngoài trời';
+      $('wSub').textContent = weather.error || 'Không thể kết nối Open-Meteo lúc này.';
+      chip.dataset.tone = 'warn';
+      chip.textContent = 'Thiếu thời tiết';
+      syncAssistantLiveContext();
+      return;
+    }
+
+    const c = weather.current;
+    const n6 = weather.next6h;
+    const hasRisk = Array.isArray(weather.risks) && weather.risks.length > 0;
+    const highRain = n6.maxRainProbPct >= 70 || n6.totalRainMm >= 8;
+    const highHeat = c.tempC >= 36 || n6.maxUv >= 9;
+    const tone = highRain || highHeat ? 'warn' : 'ok';
+
+    strip.dataset.tone = tone;
+    $('wHeadline').textContent = `${weather.location?.name || aiState.profile.locationName}: ${fmtNum(c.tempC, 1)} °C · ${c.condition}`;
+    $('wSub').textContent =
+      `Ẩm ${c.humidityPct}% · Gió ${fmtNum(c.windKmh, 0)} km/h (giật ${fmtNum(c.gustKmh, 0)}) · UV ${fmtNum(c.uvIndex, 1)} · 6h tới: mưa ${n6.maxRainProbPct}% (${fmtNum(n6.totalRainMm, 1)} mm)`;
+    chip.dataset.tone = hasRisk ? 'warn' : 'ok';
+    chip.textContent = hasRisk ? 'Cần lưu ý thời tiết' : 'Thời tiết thuận lợi';
+    syncAssistantLiveContext();
+  }
+
+  async function fetchWeather(showErrorToast = false) {
+    const btn = $('btnWeatherRefresh');
+    btn.disabled = true;
+    btn.classList.add('is-pending');
+    try {
+      const params = new URLSearchParams();
+      if (aiState.profile.lat !== null && aiState.profile.lon !== null) {
+        params.set('lat', String(aiState.profile.lat));
+        params.set('lon', String(aiState.profile.lon));
+      }
+      if (aiState.profile.locationName) {
+        params.set('location', aiState.profile.locationName);
+      }
+      const res = await fetch(`/api/weather?${params.toString()}`, { cache: 'no-store' });
+      const data = await res.json().catch(() => ({ ok: false, error: 'Lỗi đọc dữ liệu thời tiết' }));
+      aiState.weather = data;
+      renderWeatherStrip(data);
+      if (!data.ok && showErrorToast) {
+        showToast(data.error || 'Không lấy được thời tiết', 'warn');
+      }
+    } catch {
+      aiState.weather = { ok: false, error: 'Không kết nối được tới endpoint thời tiết.' };
+      renderWeatherStrip(aiState.weather);
+      if (showErrorToast) showToast('Không thể cập nhật thời tiết lúc này', 'warn');
+    } finally {
+      btn.disabled = false;
+      btn.classList.remove('is-pending');
+    }
+  }
+
+  function syncAssistantLiveContext() {
+    const latest = appState.latest;
+    const online = Boolean(latest?.cloud?.deviceOnline);
+    const hasSync = Boolean(latest?.cloud?.hasReceivedSync);
+    const isManual = Boolean(latest?.manual);
+
+    $('chatCtxEsp').textContent = online
+      ? `ESP32: Online (${isManual ? 'Thủ công' : 'Tự động'})`
+      : (hasSync ? 'ESP32: Ngoại tuyến' : 'ESP32: Chờ kết nối');
+
+    if (hasSync && latest?.sensors) {
+      const s = latest.sensors;
+      const tStr = s.dhtValid ? `${fmtNum(s.tempC, 1)}°C` : '--°C';
+      $('chatCtxSensor').textContent = `Đất ${fmtNum(s.soilPct, 0)}% · Nhiệt ${tStr} · ${s.isRaining ? 'Đang mưa' : 'Không mưa'}`;
+    } else {
+      $('chatCtxSensor').textContent = 'Cảm biến: Chưa có số đo';
+    }
+
+    if (aiState.weather?.ok) {
+      const c = aiState.weather.current;
+      $('chatCtxWeather').textContent = `Ngoài trời: ${fmtNum(c.tempC, 0)}°C, mưa 6h ${aiState.weather.next6h.maxRainProbPct}%`;
+    } else {
+      $('chatCtxWeather').textContent = 'Ngoài trời: Thiếu dữ liệu';
+    }
+
+    // Cập nhật trực tiếp trạng thái cảnh báo Auto / Offline trên các thẻ đề xuất đang chờ xác nhận
+    document.querySelectorAll('.proposal-card[data-proposal-id]').forEach((card) => {
+      const pid = card.dataset.proposalId;
+      const prop = aiState.proposalsById.get(pid);
+      if (!prop || prop.status !== 'pending') return;
+      updateProposalCardLiveState(card, prop);
+    });
+  }
+
+  function updateProposalCardLiveState(card, prop) {
+    const latest = appState.latest;
+    const online = Boolean(latest?.cloud?.deviceOnline);
+    const isManual = Boolean(latest?.manual);
+
+    const notice = card.querySelector('.proposal-notice');
+    const btnExec = card.querySelector('[data-prop-action="execute"]');
+    const btnDismiss = card.querySelector('[data-prop-action="dismiss"]');
+    const statusChip = card.querySelector('.proposal-status-chip');
+
+    if (prop.status === 'executed') {
+      card.dataset.status = 'executed';
+      statusChip.dataset.tone = 'ok';
+      statusChip.textContent = 'Đã xác nhận';
+      if (notice) notice.hidden = true;
+      if (btnExec) {
+        btnExec.disabled = true;
+        btnExec.textContent = 'Đã gửi lệnh';
+      }
+      if (btnDismiss) btnDismiss.disabled = true;
+      return;
+    }
+
+    if (prop.status === 'dismissed') {
+      card.dataset.status = 'dismissed';
+      statusChip.dataset.tone = 'muted';
+      statusChip.textContent = 'Đã bỏ qua';
+      if (notice) notice.hidden = true;
+      if (btnExec) btnExec.disabled = true;
+      if (btnDismiss) {
+        btnDismiss.disabled = true;
+        btnDismiss.textContent = 'Đã bỏ qua';
+      }
+      return;
+    }
+
+    card.dataset.status = 'pending';
+    statusChip.dataset.tone = online ? 'info' : 'danger';
+    statusChip.textContent = online ? 'Chờ xác nhận' : 'ESP32 offline';
+
+    if (!online) {
+      if (notice) {
+        notice.hidden = false;
+        notice.dataset.tone = 'danger';
+        notice.textContent = 'ESP32 đang ngoại tuyến — tạm khóa nút thực thi cho đến khi thiết bị kết nối lại.';
+      }
+      if (btnExec) btnExec.disabled = true;
+    } else if (!isManual) {
+      if (notice) {
+        notice.hidden = false;
+        notice.dataset.tone = 'warn';
+        notice.textContent = 'Hệ thống đang ở chế độ Tự động (Auto) — bấm Đồng ý sẽ tự chuyển sang Thủ công rồi gửi lệnh này.';
+      }
+      if (btnExec) btnExec.disabled = false;
+    } else {
+      if (notice) notice.hidden = true;
+      if (btnExec) btnExec.disabled = false;
+    }
+    if (btnDismiss) btnDismiss.disabled = false;
+  }
+
+  function createProposalCardEl(prop) {
+    aiState.proposalsById.set(prop.id, prop);
+
+    const card = document.createElement('div');
+    card.className = 'proposal-card';
+    card.dataset.proposalId = prop.id;
+    card.dataset.status = prop.status || 'pending';
+
+    const top = document.createElement('div');
+    top.className = 'proposal-top';
+
+    const info = document.createElement('div');
+    const dev = document.createElement('div');
+    dev.className = 'proposal-device';
+    dev.textContent = `${prop.deviceLabel || prop.device} · ${prop.actionLabel || prop.action}`;
+
+    const title = document.createElement('div');
+    title.className = 'proposal-title';
+    title.textContent = prop.title || prop.actionLabel;
+    info.appendChild(dev);
+    info.appendChild(title);
+
+    const statusChip = document.createElement('span');
+    statusChip.className = 'state-chip proposal-status-chip';
+    statusChip.dataset.tone = 'info';
+    statusChip.textContent = 'Chờ xác nhận';
+
+    top.appendChild(info);
+    top.appendChild(statusChip);
+
+    const reason = document.createElement('p');
+    reason.className = 'proposal-reason';
+    reason.textContent = prop.reason || '';
+
+    const notice = document.createElement('div');
+    notice.className = 'proposal-notice';
+    notice.hidden = true;
+
+    const btns = document.createElement('div');
+    btns.className = 'proposal-btns';
+
+    const btnExec = document.createElement('button');
+    btnExec.type = 'button';
+    btnExec.className = 'btn btn-accent';
+    btnExec.dataset.propAction = 'execute';
+    btnExec.textContent = 'Đồng ý thực thi';
+
+    const btnDismiss = document.createElement('button');
+    btnDismiss.type = 'button';
+    btnDismiss.className = 'btn btn-neutral';
+    btnDismiss.dataset.propAction = 'dismiss';
+    btnDismiss.textContent = 'Bỏ qua';
+
+    btnExec.addEventListener('click', () => handleProposalDecision(prop.id, 'execute', btnExec));
+    btnDismiss.addEventListener('click', () => handleProposalDecision(prop.id, 'dismiss', btnDismiss));
+
+    btns.appendChild(btnExec);
+    btns.appendChild(btnDismiss);
+
+    card.appendChild(top);
+    card.appendChild(reason);
+    card.appendChild(notice);
+    card.appendChild(btns);
+
+    updateProposalCardLiveState(card, prop);
+    return card;
+  }
+
+  async function handleProposalDecision(proposalId, decision, triggerBtn) {
+    const prop = aiState.proposalsById.get(proposalId);
+    if (!prop || prop.status !== 'pending') return;
+
+    const endpoint = decision === 'execute' ? '/api/assistant/execute' : '/api/assistant/dismiss';
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.classList.add('is-pending');
+    }
+
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ proposalId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || `Thao tác thất bại (HTTP ${res.status})`, 'danger');
+        if (triggerBtn) triggerBtn.disabled = false;
+        return;
+      }
+
+      if (data.proposal) {
+        aiState.proposalsById.set(proposalId, data.proposal);
+      } else {
+        prop.status = decision === 'execute' ? 'executed' : 'dismissed';
+      }
+
+      document.querySelectorAll(`.proposal-card[data-proposal-id="${proposalId}"]`).forEach((card) => {
+        updateProposalCardLiveState(card, aiState.proposalsById.get(proposalId));
+      });
+
+      if (decision === 'execute' && data.cloud) {
+        render(data);
+        showToast(data.message || 'Đã gửi lệnh điều khiển tới ESP32', 'ok');
+      } else {
+        showToast(data.message || 'Đã bỏ qua đề xuất hành động', 'info');
+      }
+    } catch {
+      showToast('Không thể kết nối máy chủ Render để xử lý xác nhận', 'danger');
+      if (triggerBtn) triggerBtn.disabled = false;
+    } finally {
+      if (triggerBtn) triggerBtn.classList.remove('is-pending');
+    }
+  }
+
+  function renderSourcesInto(containerEl, sources) {
+    containerEl.innerHTML = '';
+    if (!Array.isArray(sources) || !sources.length) return false;
+    for (const src of sources) {
+      if (!src || !src.url || !/^https?:\/\//i.test(src.url)) continue;
+      const a = document.createElement('a');
+      a.className = 'source-link';
+      a.href = src.url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = src.title || src.url;
+      containerEl.appendChild(a);
+    }
+    return containerEl.childElementCount > 0;
+  }
+
+  // -------------------- Quick Brief Card --------------------
+  function setBriefView(mode) {
+    $('briefIdle').hidden = mode !== 'idle';
+    $('briefLoading').hidden = mode !== 'loading';
+    $('briefError').hidden = mode !== 'error';
+    $('briefContent').hidden = mode !== 'content';
+  }
+
+  async function requestQuickBrief(forceRefresh) {
+    if (aiState.briefBusy) return;
+    aiState.briefBusy = true;
+    const btn = $('btnRefreshBrief');
+    btn.disabled = true;
+    btn.classList.add('is-pending');
+    btn.textContent = 'Đang phân tích...';
+    $('briefToneChip').dataset.tone = 'info';
+    $('briefToneChip').textContent = 'Đang phân tích';
+    setBriefView('loading');
+
+    try {
+      const res = await fetch('/api/assistant/brief', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          profile: aiState.profile,
+          forceRefresh: Boolean(forceRefresh),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data.weather) {
+        aiState.weather = data.weather;
+        renderWeatherStrip(data.weather);
+      }
+
+      if (!res.ok || !data.ok) {
+        const isCfg = data.code === 'AI_NOT_CONFIGURED';
+        $('briefError').dataset.tone = isCfg ? 'warn' : 'danger';
+        $('briefErrorTitle').textContent = isCfg ? 'Chưa bật GEMINI_API_KEY trên Render.com' : 'Chưa thể tạo tư vấn nhanh';
+        $('briefErrorMsg').textContent = data.error || `Yêu cầu thất bại (HTTP ${res.status}).`;
+        $('briefToneChip').dataset.tone = isCfg ? 'warn' : 'danger';
+        $('briefToneChip').textContent = isCfg ? 'Chưa cấu hình AI' : 'Tạm lỗi';
+        setBriefView('error');
+        return;
+      }
+
+      aiState.briefLoadedOnce = true;
+      const b = data.brief || {};
+      const toneMap = {
+        ok: { label: 'Ổn định', tone: 'ok' },
+        info: { label: 'Theo dõi', tone: 'info' },
+        warn: { label: 'Cần lưu ý', tone: 'warn' },
+        danger: { label: 'Cảnh báo', tone: 'danger' },
+      };
+      const tm = toneMap[b.overallTone] || toneMap.info;
+      $('briefToneChip').dataset.tone = tm.tone;
+      $('briefToneChip').textContent = tm.label;
+      $('briefSummaryBox').dataset.tone = tm.tone;
+
+      $('briefHeadline').textContent = b.headline || 'Tư vấn nhanh tình trạng nhà kính';
+      $('briefSummary').textContent = b.summary || '';
+      $('briefWeatherAlert').textContent = b.weatherAlert || 'Không có cảnh báo thời tiết bất thường.';
+      $('briefFertilizerTip').textContent = b.fertilizerTip || 'Chưa có gợi ý phân bón bổ sung.';
+
+      const checkList = $('briefChecklist');
+      checkList.innerHTML = '';
+      const items = Array.isArray(b.careChecklist) ? b.careChecklist : [];
+      if (items.length) {
+        for (const text of items) {
+          const li = document.createElement('li');
+          li.textContent = text;
+          checkList.appendChild(li);
+        }
+        $('briefChecklistWrap').hidden = false;
+      } else {
+        $('briefChecklistWrap').hidden = true;
+      }
+
+      const propList = $('briefProposalList');
+      propList.innerHTML = '';
+      const props = Array.isArray(data.proposals) ? data.proposals : [];
+      if (props.length) {
+        for (const p of props) {
+          propList.appendChild(createProposalCardEl(p));
+        }
+        $('briefProposalWrap').hidden = false;
+      } else {
+        $('briefProposalWrap').hidden = true;
+      }
+
+      const hasSources = renderSourcesInto($('briefSourcesList'), data.sources);
+      $('briefSourcesWrap').hidden = !hasSources;
+
+      if (data.searchFallbackNote) {
+        $('briefFallbackNote').textContent = data.searchFallbackNote;
+        $('briefFallbackNote').hidden = false;
+      } else {
+        $('briefFallbackNote').hidden = true;
+      }
+
+      const cacheTxt = data.cached ? ' (từ cache 5 phút)' : '';
+      const searchTxt = data.searchGrounded ? ' · Có tra cứu Internet' : '';
+      $('briefStamp').textContent = `Cập nhật lúc ${fmtClock(data.generatedAtMs)}${cacheTxt}${searchTxt}`;
+
+      setBriefView('content');
+    } catch {
+      $('briefError').dataset.tone = 'danger';
+      $('briefErrorTitle').textContent = 'Mất kết nối tới máy chủ Render';
+      $('briefErrorMsg').textContent = 'Không gọi được API tư vấn nhanh. Vui lòng thử lại sau vài giây.';
+      $('briefToneChip').dataset.tone = 'danger';
+      $('briefToneChip').textContent = 'Lỗi kết nối';
+      setBriefView('error');
+    } finally {
+      aiState.briefBusy = false;
+      btn.disabled = false;
+      btn.classList.remove('is-pending');
+      btn.textContent = aiState.briefLoadedOnce ? 'Làm mới tư vấn' : 'Phân tích tư vấn';
+    }
+  }
+
+  // -------------------- Safe Markdown DOM Renderer for Chat --------------------
+  function appendInlineFormatted(parent, text) {
+    const parts = String(text || '').split(/(\*\*[^*]+\*\*)/g);
+    for (const part of parts) {
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+        const strong = document.createElement('strong');
+        strong.textContent = part.slice(2, -2);
+        parent.appendChild(strong);
+      } else if (part) {
+        parent.appendChild(document.createTextNode(part));
+      }
+    }
+  }
+
+  function renderSafeMarkdown(container, rawText) {
+    container.innerHTML = '';
+    const lines = String(rawText || '').replace(/\r\n/g, '\n').split('\n');
+    let currentList = null;
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) {
+        currentList = null;
+        continue;
+      }
+      const bulletMatch = line.match(/^[-*•]\s+(.*)$/);
+      if (bulletMatch) {
+        if (!currentList) {
+          currentList = document.createElement('ul');
+          container.appendChild(currentList);
+        }
+        const li = document.createElement('li');
+        appendInlineFormatted(li, bulletMatch[1]);
+        currentList.appendChild(li);
+      } else {
+        currentList = null;
+        const p = document.createElement('p');
+        appendInlineFormatted(p, line.replace(/^#{1,4}\s+/, ''));
+        container.appendChild(p);
+      }
+    }
+  }
+
+  // -------------------- Chat Drawer --------------------
+  function appendWelcomeMessage() {
+    const box = $('chatMessages');
+    box.innerHTML = '';
+    appendChatBubble({
+      role: 'assistant',
+      text: 'Chào bạn! Tôi là **Trợ lý Nông nghiệp Thông minh** đọc trực tiếp cảm biến nhà kính ESP32 và thời tiết khu vực của bạn.\n- Bạn có thể hỏi về **phân bón**, **che chắn mưa nắng/gió**, **tưới tiêu** hoặc **phòng trừ sâu bệnh**.\n- Nếu cần bật/tắt bơm, đèn hoặc đóng/mở mái che, tôi sẽ hiện **Thẻ Đề xuất Hành động** để bạn tự bấm **Đồng ý thực thi** hoặc **Bỏ qua**.',
+      meta: 'Sẵn sàng hỗ trợ',
+    });
+  }
+
+  function appendChatBubble({ role, text, proposals = [], sources = [], fallbackNote = '', meta = '', isError = false }) {
+    const box = $('chatMessages');
+    const wrap = document.createElement('div');
+    wrap.className = `chat-msg ${role === 'user' ? 'is-user' : 'is-assistant'}${isError ? ' is-error' : ''}`;
+
+    const bubble = document.createElement('div');
+    bubble.className = 'chat-bubble';
+    if (role === 'user') {
+      bubble.textContent = text;
+    } else {
+      renderSafeMarkdown(bubble, text);
+    }
+    wrap.appendChild(bubble);
+
+    if (Array.isArray(proposals) && proposals.length) {
+      const pWrap = document.createElement('div');
+      pWrap.className = 'chat-proposals';
+      for (const p of proposals) {
+        pWrap.appendChild(createProposalCardEl(p));
+      }
+      wrap.appendChild(pWrap);
+    }
+
+    if (Array.isArray(sources) && sources.length) {
+      const sWrap = document.createElement('div');
+      sWrap.className = 'sources-wrap';
+      const sLbl = document.createElement('span');
+      sLbl.className = 'sources-label';
+      sLbl.textContent = 'Nguồn:';
+      const sList = document.createElement('div');
+      sList.className = 'sources-list';
+      if (renderSourcesInto(sList, sources)) {
+        sWrap.appendChild(sLbl);
+        sWrap.appendChild(sList);
+        wrap.appendChild(sWrap);
+      }
+    }
+
+    if (fallbackNote) {
+      const fn = document.createElement('p');
+      fn.className = 'fallback-note';
+      fn.textContent = fallbackNote;
+      wrap.appendChild(fn);
+    }
+
+    if (meta) {
+      const m = document.createElement('span');
+      m.className = 'chat-meta';
+      m.textContent = meta;
+      wrap.appendChild(m);
+    }
+
+    box.appendChild(wrap);
+    box.scrollTop = box.scrollHeight;
+    return wrap;
+  }
+
+  function appendTypingIndicator() {
+    const box = $('chatMessages');
+    const wrap = document.createElement('div');
+    wrap.className = 'chat-msg is-assistant';
+    wrap.id = 'chatTypingMsg';
+    const bubble = document.createElement('div');
+    bubble.className = 'chat-bubble';
+    bubble.innerHTML = '<span class="typing-dots" aria-label="Trợ lý đang soạn câu trả lời"><span></span><span></span><span></span></span>';
+    wrap.appendChild(bubble);
+    box.appendChild(wrap);
+    box.scrollTop = box.scrollHeight;
+    return wrap;
+  }
+
+  function openChatDrawer(triggerEl) {
+    aiState.drawerTrigger = triggerEl || document.activeElement;
+    const backdrop = $('chatDrawerBackdrop');
+    backdrop.classList.add('is-open');
+    backdrop.setAttribute('aria-hidden', 'false');
+    $('btnChatFab').setAttribute('aria-expanded', 'true');
+    syncAssistantLiveContext();
+    setTimeout(() => $('chatInput').focus(), 60);
+  }
+
+  function closeChatDrawer() {
+    const backdrop = $('chatDrawerBackdrop');
+    if (!backdrop.classList.contains('is-open')) return;
+    backdrop.classList.remove('is-open');
+    backdrop.setAttribute('aria-hidden', 'true');
+    $('btnChatFab').setAttribute('aria-expanded', 'false');
+    if (aiState.drawerTrigger && typeof aiState.drawerTrigger.focus === 'function') {
+      aiState.drawerTrigger.focus();
+    }
+  }
+
+  async function sendChatMessage(rawText) {
+    const text = String(rawText || '').trim();
+    if (!text || aiState.chatBusy) return;
+
+    aiState.chatBusy = true;
+    const sendBtn = $('btnSendChat');
+    const inputEl = $('chatInput');
+    sendBtn.disabled = true;
+    inputEl.value = '';
+    inputEl.style.height = 'auto';
+
+    appendChatBubble({ role: 'user', text, meta: fmtClock(Date.now()) });
+    const historyToSend = aiState.chatHistory.slice(-aiState.config.limits.maxHistoryMessages);
+    const typingEl = appendTypingIndicator();
+
+    try {
+      const res = await fetch('/api/assistant/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: text,
+          history: historyToSend,
+          profile: aiState.profile,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      typingEl.remove();
+
+      if (!res.ok || !data.ok) {
+        appendChatBubble({
+          role: 'assistant',
+          text: data.error || `Không nhận được phản hồi từ Trợ lý AI (HTTP ${res.status}).`,
+          meta: 'Lỗi phản hồi',
+          isError: true,
+        });
+        return;
+      }
+
+      aiState.chatHistory.push({ role: 'user', text });
+      aiState.chatHistory.push({ role: 'assistant', text: data.reply });
+      const maxH = aiState.config.limits.maxHistoryMessages || 10;
+      if (aiState.chatHistory.length > maxH) {
+        aiState.chatHistory = aiState.chatHistory.slice(-maxH);
+      }
+
+      const metaParts = [fmtClock(data.generatedAtMs)];
+      if (data.searchGrounded) metaParts.push('Có tra cứu Internet');
+      appendChatBubble({
+        role: 'assistant',
+        text: data.reply,
+        proposals: data.proposals || [],
+        sources: data.sources || [],
+        fallbackNote: data.searchFallbackNote || '',
+        meta: metaParts.join(' · '),
+      });
+    } catch {
+      typingEl.remove();
+      appendChatBubble({
+        role: 'assistant',
+        text: 'Không kết nối được tới máy chủ Render lúc này. Vui lòng thử lại sau vài giây.',
+        meta: 'Lỗi mạng',
+        isError: true,
+      });
+    } finally {
+      aiState.chatBusy = false;
+      sendBtn.disabled = false;
+    }
+  }
+
+  // -------------------- Event Bindings for AI & Weather --------------------
+  $('btnWeatherRefresh').addEventListener('click', () => fetchWeather(true));
+
+  $('agriProfileForm').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const nextLoc = $('inLocation').value.trim() || aiState.config.defaults.locationName;
+    const locChanged = nextLoc.toLowerCase() !== (aiState.profile.locationName || '').toLowerCase();
+    aiState.profile.locationName = nextLoc;
+    // Nếu người dùng tự gõ địa điểm mới khác tên cũ, xóa tọa độ GPS cũ để geocode lại
+    if (locChanged) {
+      aiState.profile.lat = null;
+      aiState.profile.lon = null;
+    }
+    aiState.profile.crop = $('inCrop').value.trim() || aiState.config.defaults.crop;
+    aiState.profile.growthStage = $('inStage').value || aiState.config.defaults.growthStage;
+    saveProfileToStorage();
+    syncProfileInputs();
+    showToast('Đã cập nhật hồ sơ canh tác', 'ok');
+    fetchWeather(true);
+  });
+
+  $('btnGetGps').addEventListener('click', () => {
+    if (!navigator.geolocation) {
+      showToast('Trình duyệt không hỗ trợ định vị GPS', 'warn');
+      return;
+    }
+    const gpsBtn = $('btnGetGps');
+    gpsBtn.disabled = true;
+    gpsBtn.textContent = 'Đang định vị...';
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(4));
+        const lon = Number(pos.coords.longitude.toFixed(4));
+        aiState.profile.lat = lat;
+        aiState.profile.lon = lon;
+        aiState.profile.locationName = `GPS (${lat}, ${lon})`;
+        saveProfileToStorage();
+        syncProfileInputs();
+        gpsBtn.disabled = false;
+        gpsBtn.textContent = 'Lấy GPS';
+        showToast('Đã lấy tọa độ GPS thành công', 'ok');
+        fetchWeather(true);
+      },
+      (err) => {
+        gpsBtn.disabled = false;
+        gpsBtn.textContent = 'Lấy GPS';
+        const msg = err.code === 1
+          ? 'Bạn chưa cấp quyền vị trí GPS cho trình duyệt.'
+          : 'Không lấy được tọa độ GPS lúc này. Hãy nhập tên tỉnh/thành thủ công.';
+        showToast(msg, 'warn');
+      },
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 }
+    );
+  });
+
+  $('btnRefreshBrief').addEventListener('click', () => {
+    requestQuickBrief(aiState.briefLoadedOnce);
+  });
+
+  $('btnOpenChatFromBrief').addEventListener('click', () => openChatDrawer($('btnOpenChatFromBrief')));
+  $('btnChatFab').addEventListener('click', () => openChatDrawer($('btnChatFab')));
+  $('btnCloseChat').addEventListener('click', closeChatDrawer);
+  $('chatDrawerBackdrop').addEventListener('click', (ev) => {
+    if (ev.target === $('chatDrawerBackdrop')) closeChatDrawer();
+  });
+
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && $('chatDrawerBackdrop').classList.contains('is-open')) {
+      closeChatDrawer();
+    }
+  });
+
+  $('btnClearChat').addEventListener('click', () => {
+    aiState.chatHistory = [];
+    appendWelcomeMessage();
+    showToast('Đã xóa lịch sử trò chuyện phiên này', 'info');
+  });
+
+  document.querySelectorAll('.quick-chip[data-prompt]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      sendChatMessage(chip.dataset.prompt);
+    });
+  });
+
+  $('chatForm').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    sendChatMessage($('chatInput').value);
+  });
+
+  $('chatInput').addEventListener('input', (ev) => {
+    const el = ev.target;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(116, el.scrollHeight)}px`;
+  });
+
+  $('chatInput').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && !ev.shiftKey) {
+      ev.preventDefault();
+      sendChatMessage($('chatInput').value);
+    }
+  });
+
+  async function initAssistant() {
+    appendWelcomeMessage();
+    try {
+      const res = await fetch('/api/assistant/config', { cache: 'no-store' });
+      if (res.ok) {
+        const cfg = await res.json();
+        aiState.config = { ...aiState.config, ...cfg };
+        $('aiModelTag').textContent = cfg.model || 'gemini-3.5-flash-lite';
+        if (!cfg.aiConfigured) {
+          $('briefToneChip').dataset.tone = 'warn';
+          $('briefToneChip').textContent = 'Chờ GEMINI_API_KEY';
+          $('agriMetaStatus').textContent = 'Đã sẵn sàng thời tiết · Cần thêm GEMINI_API_KEY trên Render.com để bật AI';
+        }
+      }
+    } catch {
+      // keep defaults
+    }
+    aiState.profile = loadSavedProfile(aiState.config.defaults);
+    syncProfileInputs();
+    syncAssistantLiveContext();
+    fetchWeather(false);
+  }
+
+  // Boot (khởi chạy sau khi cả appState và aiState đã sẵn sàng)
   fetchState(true);
   startSse();
   startFallbackPolling();
+  initAssistant();
 })();

@@ -6,6 +6,8 @@ const path = require('path');
 const express = require('express');
 const compression = require('compression');
 const helmet = require('helmet');
+const { getWeatherForProfile } = require('./services/weatherService');
+const { createAgriAssistantService } = require('./services/agriAssistantService');
 
 // Tải file .env khi chạy cục bộ (không phụ thuộc thêm gói dotenv)
 function loadLocalEnv() {
@@ -184,6 +186,8 @@ function describeCommand(type, payload) {
       return 'Dừng màn chắn';
     case 'settings':
       return `Lưu ngưỡng (${payload.soilOn}–${payload.soilOff}%, mưa <${payload.rainThreshold}, đèn ≤${payload.lightOn}%)`;
+    case 'relay_test':
+      return 'Chạy test 2 relay (4 bước x 3 giây)';
     case 'wifi_reset':
       return 'Reset cấu hình WiFi (mở AP)';
     default:
@@ -433,12 +437,24 @@ app.use(compression({
     return compression.filter(req, res);
   },
 }));
-app.use(express.json({ limit: '32kb' }));
+app.use(express.json({ limit: '64kb' }));
 app.use(express.urlencoded({ extended: false }));
+
+const agriAssistant = createAgriAssistantService({
+  getDeviceSnapshot: () => buildPublicState({ includeHistory: false }),
+  getRecentHistory: () => filterHistoryByWindow('1h'),
+  enqueueCommand,
+  isDeviceOnline,
+});
+
+function getClientRateKey(req) {
+  return String(req.ip || req.socket?.remoteAddress || 'unknown');
+}
 
 // Health check cho Render.com & kiểm thử nhanh
 app.get('/health', (req, res) => {
   const now = Date.now();
+  const aiCfg = agriAssistant.getConfig();
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     ok: true,
@@ -452,6 +468,8 @@ app.get('/health', (req, res) => {
     pendingCommands: pendingCommands.length,
     sseClients: sseClients.size,
     apiKeyConfigured: Boolean(DEVICE_API_KEY),
+    aiConfigured: aiCfg.aiConfigured,
+    aiModel: aiCfg.model,
   });
 });
 
@@ -633,6 +651,16 @@ app.post('/api/settings', requireDeviceOnline, (req, res) => {
   });
 });
 
+// Chạy chuỗi test 2 relay (4 bước x 3 giây) để kiểm tra phần cứng
+app.post('/api/relay/test', requireDeviceOnline, (req, res) => {
+  const cmd = enqueueCommand('relay_test', {});
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(202).json({
+    ...buildPublicState({ includeHistory: false, message: 'Đã gửi lệnh test 2 relay xuống ESP32' }),
+    queuedCommand: { id: cmd.id, type: cmd.type, label: cmd.label },
+  });
+});
+
 // Reset WiFi từ xa (ESP32 sẽ phát lại AP SMART_SYSTEM_IOT_AP)
 app.post('/api/wifi/reset', requireDeviceOnline, (req, res) => {
   const cmd = enqueueCommand('wifi_reset', {});
@@ -641,6 +669,112 @@ app.post('/api/wifi/reset', requireDeviceOnline, (req, res) => {
     ...buildPublicState({ includeHistory: false, message: 'Đã gửi lệnh reset WiFi xuống ESP32' }),
     queuedCommand: { id: cmd.id, type: cmd.type, label: cmd.label },
   });
+});
+
+// -------------------- Trợ lý Nông nghiệp Thông minh (Gemini API + Open-Meteo) --------------------
+
+// Trả về cấu hình công khai (tuyệt đối KHÔNG gửi GEMINI_API_KEY xuống trình duyệt)
+app.get('/api/assistant/config', (req, res) => {
+  const cfg = agriAssistant.getConfig();
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    aiConfigured: cfg.aiConfigured,
+    model: cfg.model,
+    searchEnabled: cfg.enableSearch,
+    defaults: cfg.defaults,
+    limits: {
+      briefCacheMs: cfg.briefCacheMs,
+      rateLimitMax: cfg.rateLimitMax,
+      rateLimitWindowMs: cfg.rateLimitWindowMs,
+      maxHistoryMessages: cfg.maxHistoryMessages,
+    },
+  });
+});
+
+// Lấy thời tiết thực tế & dự báo ngắn hạn từ Open-Meteo (miễn phí, không cần API key)
+app.get('/api/weather', async (req, res) => {
+  const profile = {
+    locationName: req.query.location || req.query.locationName || '',
+    lat: req.query.lat,
+    lon: req.query.lon,
+  };
+  const weather = await getWeatherForProfile(profile);
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(weather.ok ? 200 : 502).json(weather);
+});
+
+// Thẻ Tư vấn nhanh theo cảm biến ESP32 + thời tiết + Google Search grounding
+app.post('/api/assistant/brief', async (req, res) => {
+  const rawProfile = req.body?.profile && typeof req.body.profile === 'object' ? req.body.profile : {};
+  const forceRefresh = Boolean(req.body?.forceRefresh);
+  const profile = agriAssistant.sanitizeProfile(rawProfile);
+  const weather = await getWeatherForProfile(profile);
+
+  const result = await agriAssistant.generateQuickBrief({
+    profile,
+    weather,
+    forceRefresh,
+    clientKey: getClientRateKey(req),
+  });
+
+  res.setHeader('Cache-Control', 'no-store');
+  if (!result.ok) {
+    if (result.retryAfterSec) res.setHeader('Retry-After', String(result.retryAfterSec));
+    return res.status(result.statusCode || 500).json(result);
+  }
+  return res.json(result);
+});
+
+// Chat Trợ lý Nông nghiệp đa năng (lịch sử tối đa 10 tin nhắn, kèm thẻ đề xuất hành động)
+app.post('/api/assistant/chat', async (req, res) => {
+  const message = req.body?.message;
+  const historyIn = Array.isArray(req.body?.history) ? req.body.history : [];
+  const rawProfile = req.body?.profile && typeof req.body.profile === 'object' ? req.body.profile : {};
+  const profile = agriAssistant.sanitizeProfile(rawProfile);
+  const weather = await getWeatherForProfile(profile);
+
+  const result = await agriAssistant.chatWithAssistant({
+    message,
+    history: historyIn,
+    profile,
+    weather,
+    clientKey: getClientRateKey(req),
+  });
+
+  res.setHeader('Cache-Control', 'no-store');
+  if (!result.ok) {
+    if (result.retryAfterSec) res.setHeader('Retry-After', String(result.retryAfterSec));
+    return res.status(result.statusCode || 500).json(result);
+  }
+  return res.json(result);
+});
+
+// Xác nhận Human-in-the-Loop: CHỈ thực thi lệnh thiết bị khi người dùng bấm "Đồng ý thực thi"
+app.post('/api/assistant/execute', (req, res) => {
+  const proposalId = req.body?.proposalId;
+  const result = agriAssistant.executeConfirmedProposal(proposalId);
+  res.setHeader('Cache-Control', 'no-store');
+  if (!result.ok) {
+    return res.status(result.statusCode || 400).json(result);
+  }
+  return res.status(result.statusCode || 202).json({
+    ...buildPublicState({ includeHistory: false, message: result.message }),
+    ok: true,
+    autoSwitchedToManual: result.autoSwitchedToManual,
+    queuedCommands: result.queuedCommands,
+    proposal: result.proposal,
+  });
+});
+
+// Người dùng bấm "Bỏ qua" đề xuất hành động
+app.post('/api/assistant/dismiss', (req, res) => {
+  const proposalId = req.body?.proposalId;
+  const result = agriAssistant.dismissProposal(proposalId);
+  res.setHeader('Cache-Control', 'no-store');
+  if (!result.ok) {
+    return res.status(result.statusCode || 400).json(result);
+  }
+  return res.json(result);
 });
 
 // Phục vụ giao diện Dashboard tĩnh
@@ -691,6 +825,12 @@ const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`[SERVER] Smart Greenhouse IoT đang chạy tại http://0.0.0.0:${PORT}`);
   if (!DEVICE_API_KEY) {
     console.warn('[WARN] DEVICE_API_KEY chưa được cấu hình! Endpoint /api/device/sync sẽ trả về 503 cho đến khi bạn thiết lập biến môi trường này.');
+  }
+  const aiCfg = agriAssistant.getConfig();
+  if (!aiCfg.aiConfigured) {
+    console.warn('[WARN] GEMINI_API_KEY chưa được cấu hình! Các tính năng Trợ lý Nông nghiệp AI sẽ tạm chờ cho đến khi bạn thêm biến này.');
+  } else {
+    console.log(`[AI] Trợ lý Nông nghiệp đã sẵn sàng với mô hình ${aiCfg.model} (Google Search grounding: ${aiCfg.enableSearch ? 'Bật' : 'Tắt'})`);
   }
 });
 

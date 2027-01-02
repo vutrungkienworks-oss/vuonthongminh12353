@@ -3,6 +3,7 @@
 const assert = require('assert');
 const { spawn } = require('child_process');
 const path = require('path');
+const { createAgriAssistantService } = require('../services/agriAssistantService');
 
 const TEST_PORT = 3456;
 const TEST_KEY = 'test-render-api-key-1234567890';
@@ -28,6 +29,8 @@ async function run() {
       PORT: String(TEST_PORT),
       DEVICE_API_KEY: TEST_KEY,
       DEVICE_OFFLINE_MS: '10000',
+      GEMINI_API_KEY: '',
+      GEMINI_MODEL: 'gemini-3.5-flash-lite',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -41,6 +44,8 @@ async function run() {
     assert.strictEqual(health1.ok, true);
     assert.strictEqual(health1.deviceOnline, false);
     assert.strictEqual(health1.apiKeyConfigured, true);
+    assert.strictEqual(health1.aiConfigured, false);
+    assert.strictEqual(health1.aiModel, 'gemini-3.5-flash-lite');
 
     // 1. Reject bad API key
     const badRes = await fetch(`${BASE}/api/device/sync`, {
@@ -149,12 +154,132 @@ async function run() {
     assert.strictEqual(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.ok(html.includes('Smart Greenhouse IoT'));
+    assert.ok(html.includes('Trợ lý Nông nghiệp Thông minh'));
+    assert.ok(html.includes('btnRefreshBrief'));
+    assert.ok(html.includes('chatDrawer'));
+    assert.ok(html.includes('btnChatFab'));
 
     const stateRes = await fetch(`${BASE}/api/state?hist=1&window=1h`);
     const stateJson = await stateRes.json();
     assert.strictEqual(stateJson.cloud.deviceOnline, true);
     assert.strictEqual(stateJson.manual, true);
     assert.ok(stateJson.history.length >= 1);
+
+    // 10. Verify Assistant config never leaks secret key
+    const cfgRes = await fetch(`${BASE}/api/assistant/config`);
+    assert.strictEqual(cfgRes.status, 200);
+    const cfgJson = await cfgRes.json();
+    assert.strictEqual(cfgJson.aiConfigured, false);
+    assert.strictEqual(cfgJson.model, 'gemini-3.5-flash-lite');
+    assert.strictEqual('apiKey' in cfgJson, false);
+    assert.strictEqual('GEMINI_API_KEY' in cfgJson, false);
+
+    // 11. Graceful 503 when GEMINI_API_KEY is missing (no crash, no auto-commands)
+    const briefNoKey = await fetch(`${BASE}/api/assistant/brief`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile: { locationName: 'Phủ Lý, Hà Nam', crop: 'Cà chua' } }),
+    });
+    assert.strictEqual(briefNoKey.status, 503);
+    const briefNoKeyJson = await briefNoKey.json();
+    assert.strictEqual(briefNoKeyJson.code, 'AI_NOT_CONFIGURED');
+
+    const chatNoKey = await fetch(`${BASE}/api/assistant/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'Bón phân gì hôm nay?', history: [] }),
+    });
+    assert.strictEqual(chatNoKey.status, 503);
+    const chatNoKeyJson = await chatNoKey.json();
+    assert.strictEqual(chatNoKeyJson.code, 'AI_NOT_CONFIGURED');
+
+    // 12. Reject forged/unregistered proposal execution (Human-in-the-Loop guardrail)
+    const badExec = await fetch(`${BASE}/api/assistant/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ proposalId: 'forged_id_999' }),
+    });
+    assert.strictEqual(badExec.status, 404);
+
+    // 13. Weather endpoint returns clean Open-Meteo JSON (or clean unavailable object if offline)
+    const weatherRes = await fetch(`${BASE}/api/weather?lat=20.5453&lon=105.9122&location=Phu+Ly`);
+    const weatherJson = await weatherRes.json();
+    assert.ok(weatherRes.status === 200 || weatherRes.status === 502);
+    assert.strictEqual(typeof weatherJson.ok, 'boolean');
+    if (weatherJson.ok) {
+      assert.strictEqual(weatherJson.provider, 'Open-Meteo');
+      assert.strictEqual(typeof weatherJson.current.tempC, 'number');
+      assert.strictEqual(typeof weatherJson.next6h.maxRainProbPct, 'number');
+      console.log(`[WEATHER OK] ${weatherJson.location.name}: ${weatherJson.current.tempC}°C, ${weatherJson.current.condition}, mưa 6h: ${weatherJson.next6h.maxRainProbPct}%`);
+    }
+
+    // 14. Unit test Human-in-the-Loop confirmation, Auto->Manual auto-switch, dismiss & offline guardrails
+    let mockOnline = true;
+    let mockState = {
+      manual: false,
+      pumpOn: false,
+      lightOn: false,
+      roof: { state: 'open', label: 'MO' },
+      sensors: { dhtValid: true, tempC: 31, airHumi: 65, soilPct: 24, lightPct: 60, isRaining: false },
+      settings: { soilOn: 35, soilOff: 68, rainThreshold: 2500, servoSpeed: 45, lightOn: 30 },
+      cloud: { deviceOnline: true, hasReceivedSync: true, lastSeenMs: Date.now() },
+    };
+    const mockQueued = [];
+    const mockSvc = createAgriAssistantService({
+      getDeviceSnapshot: () => mockState,
+      getRecentHistory: () => [],
+      isDeviceOnline: () => mockOnline,
+      enqueueCommand: (type, payload) => {
+        const cmd = { id: `mock_${mockQueued.length + 1}`, type, payload, label: `${type}:${JSON.stringify(payload)}` };
+        mockQueued.push(cmd);
+        return cmd;
+      },
+    });
+
+    // Invalid device & redundant off must be rejected
+    assert.strictEqual(mockSvc.createProposalForTest('fan', 'on', 'invalid device'), null);
+    assert.strictEqual(mockSvc.createProposalForTest('pump', 'off', 'already off'), null);
+
+    // Valid proposal creates pending card WITHOUT auto-executing any command
+    const prop1 = mockSvc.createProposalForTest('pump', 'on', 'Độ ẩm đất 24% thấp hơn ngưỡng 35%');
+    assert.ok(prop1 && prop1.id);
+    assert.strictEqual(prop1.status, 'pending');
+    assert.strictEqual(prop1.requiresManualSwitch, true);
+    assert.strictEqual(mockQueued.length, 0);
+
+    // Executing when offline must fail 503 and enqueue nothing
+    mockOnline = false;
+    const offExec = mockSvc.executeConfirmedProposal(prop1.id);
+    assert.strictEqual(offExec.ok, false);
+    assert.strictEqual(offExec.statusCode, 503);
+    assert.strictEqual(mockQueued.length, 0);
+
+    // Executing when online in AUTO mode switches to Manual first, then sends pump:on
+    mockOnline = true;
+    const okExec = mockSvc.executeConfirmedProposal(prop1.id);
+    assert.strictEqual(okExec.ok, true);
+    assert.strictEqual(okExec.statusCode, 202);
+    assert.strictEqual(okExec.autoSwitchedToManual, true);
+    assert.strictEqual(mockQueued.length, 2);
+    assert.strictEqual(mockQueued[0].type, 'mode');
+    assert.strictEqual(mockQueued[0].payload.manual, true);
+    assert.strictEqual(mockQueued[1].type, 'pump');
+    assert.strictEqual(mockQueued[1].payload.state, true);
+
+    // Double execution is blocked (409)
+    const dupExec = mockSvc.executeConfirmedProposal(prop1.id);
+    assert.strictEqual(dupExec.ok, false);
+    assert.strictEqual(dupExec.statusCode, 409);
+
+    // Dismissing blocks subsequent execution (409)
+    const prop2 = mockSvc.createProposalForTest('roof', 'close', 'Dự báo mưa to 6 giờ tới');
+    assert.ok(prop2 && prop2.id);
+    const disRes = mockSvc.dismissProposal(prop2.id);
+    assert.strictEqual(disRes.ok, true);
+    assert.strictEqual(disRes.proposal.status, 'dismissed');
+    const execAfterDismiss = mockSvc.executeConfirmedProposal(prop2.id);
+    assert.strictEqual(execAfterDismiss.ok, false);
+    assert.strictEqual(execAfterDismiss.statusCode, 409);
 
     console.log('ALL SMOKE TESTS PASSED');
   } finally {
